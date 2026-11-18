@@ -30,6 +30,7 @@ model User {
   createdAt                DateTime                  @default(now())
   updatedAt                DateTime                  @updatedAt
   emailConfirmationAttempt EmailConfirmationAttempt?
+  roles                    UserRole[]
 }
 
 model EmailConfirmationAttempt {
@@ -44,4 +45,79 @@ model EmailConfirmationAttempt {
   consumedAt DateTime?
   user       User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId     String             @unique @db.Uuid
+}
+
+//rbac
+model Role {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  name        String     @unique @db.VarChar(64)
+  description String?    @db.VarChar(500)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  grants      Grant[]
+  users       UserRole[]
+}
+
+model Permission {
+  id          String             @id @default(uuid(7)) @db.Uuid
+  name        String             @unique @db.VarChar(64)
+  description String?            @db.VarChar(500)
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+  actions     PermissionAction[]
+  grants      Grant[]
+}
+
+model PermissionAction {
+  permission   Permission    @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  permissionId String        @db.Uuid
+  action       String        @db.VarChar(64)
+  grantActions GrantAction[]
+
+  @@id([permissionId, action])
+}
+
+model Grant {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  role         Role          @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  roleId       String        @db.Uuid
+  permission   Permission    @relation(fields: [permissionId], references: [id], onDelete: Restrict)
+  permissionId String        @db.Uuid
+  allActions   Boolean
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  actions      GrantAction[]
+
+  @@unique([roleId, permissionId])
+  @@unique([id, permissionId])
+  @@index([permissionId])
+}
+
+model GrantAction {
+  grant            Grant            @relation(fields: [grantId, permissionId], references: [id, permissionId], onDelete: Cascade, onUpdate: Cascade)
+  grantId          String           @db.Uuid
+  permissionId     String           @db.Uuid
+  action           String           @db.VarChar(64)
+  permissionAction PermissionAction @relation(fields: [permissionId, action], references: [permissionId, action], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([grantId, action])
+  @@index([permissionId, action])
+}
+
+model UserRole {
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String   @db.Uuid
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  roleId    String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@id([userId, roleId])
+  @@index([roleId])
+}
+
+model RbacPolicyState {
+  id             Int       @id @default(1) @db.SmallInt
+  version        BigInt    @default(0)
+  bootstrappedAt DateTime?
+  updatedAt      DateTime  @updatedAt
 }
