@@ -14,6 +14,10 @@ export const envSchema = z.object({
   MAIL_FROM: z.email(),
   AUTH_RATE_TTL_MS: z.coerce.number().int().positive().default(60_000),
   AUTH_RATE_LIMIT: z.coerce.number().int().positive().default(10),
+  RBAC_BOOTSTRAP_ADMIN_USER_ID: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.uuid().optional(),
+  ),
 });
 
 export type Env = z.infer<typeof envSchema>;
