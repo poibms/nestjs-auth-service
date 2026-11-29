@@ -190,4 +190,44 @@ describe('envSchema', () => {
       ]);
     });
   });
+
+  describe('RBAC_BOOTSTRAP_ADMIN_USER_ID', () => {
+    const uuidV7 = '019a9b2c-3d4e-7f80-9a1b-2c3d4e5f6a7b';
+
+    it('is undefined when not set', () => {
+      const result = envSchema.safeParse(base);
+
+      expect(result.success).toBe(true);
+      expect(result.data?.RBAC_BOOTSTRAP_ADMIN_USER_ID).toBeUndefined();
+    });
+
+    it('accepts UUID v7', () => {
+      const result = envSchema.safeParse({
+        ...base,
+        RBAC_BOOTSTRAP_ADMIN_USER_ID: uuidV7,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.data?.RBAC_BOOTSTRAP_ADMIN_USER_ID).toBe(uuidV7);
+    });
+
+    it('accepts empty string as undefined', () => {
+      const result = envSchema.safeParse({
+        ...base,
+        RBAC_BOOTSTRAP_ADMIN_USER_ID: '',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.data?.RBAC_BOOTSTRAP_ADMIN_USER_ID).toBeUndefined();
+    });
+
+    it('rejects invalid UUID', () => {
+      expect(
+        issuePaths({
+          ...base,
+          RBAC_BOOTSTRAP_ADMIN_USER_ID: 'invalid-uuid',
+        }),
+      ).toEqual([['RBAC_BOOTSTRAP_ADMIN_USER_ID']]);
+    });
+  });
 });

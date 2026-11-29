@@ -3,6 +3,8 @@ import { assertTestDatabase } from '../setup/load-test-env.js';
 
 const ALWAYS_KEPT = ['_prisma_migrations'];
 
+const POLICY_STATE_TABLE = 'RbacPolicyState';
+
 export async function resetDatabase(
   prisma: PrismaService,
   options: { exclude?: string[] } = {},
@@ -22,7 +24,17 @@ export async function resetDatabase(
   const list = tables
     .map((name) => `"public"."${name.replaceAll('"', '""')}"`)
     .join(', ');
-  await prisma.$executeRawUnsafe(
+  const truncate = prisma.$executeRawUnsafe(
     `TRUNCATE TABLE ${list} RESTART IDENTITY CASCADE`,
   );
+
+  if (!tables.includes(POLICY_STATE_TABLE)) {
+    await truncate;
+    return;
+  }
+
+  await prisma.$transaction([
+    truncate,
+    prisma.rbacPolicyState.create({ data: { id: 1 } }),
+  ]);
 }
