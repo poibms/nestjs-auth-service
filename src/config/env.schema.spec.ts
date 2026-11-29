@@ -10,6 +10,14 @@ describe('envSchema', () => {
     REGISTRATION_CONFIRM_URL: 'http://localhost:5173/confirm-email',
     SMTP_HOST: 'localhost',
     MAIL_FROM: 'no-reply@auth-service.local',
+    // Secrets must differ from each other (see "secrets separation").
+    JWT_ACCESS_SECRET: 'a'.repeat(32),
+    JWT_REFRESH_SECRET: 'b'.repeat(32),
+    LOGIN_CHALLENGE_HMAC_KEY: 'c'.repeat(32),
+    JWT_ISSUER: 'auth-service',
+    JWT_AUDIENCE: 'auth-service-api',
+    FRONTEND_ORIGIN: 'http://localhost:5173',
+    LOGIN_CONFIRM_URL: 'http://localhost:5173/confirm-login',
   };
 
   const issuePaths = (input: RawEnv) =>
@@ -26,6 +34,8 @@ describe('envSchema', () => {
       SMTP_PORT: 1025,
       AUTH_RATE_TTL_MS: 60_000,
       AUTH_RATE_LIMIT: 10,
+      LOGIN_EMAIL_CONFIRMATION_ENABLED: false,
+      LOGIN_EMAIL_CONFIRMATION_METHOD: 'otp',
     });
   });
 
@@ -92,7 +102,7 @@ describe('envSchema', () => {
       ).toEqual([['CONFIRMATION_HMAC_SECRET']]);
     });
 
-    it('rejects secret shorter than 32 chars', () => {
+    it('rejects secret shorter than 32 bytes', () => {
       expect(
         issuePaths({ ...base, CONFIRMATION_HMAC_SECRET: 'x'.repeat(31) }),
       ).toEqual([['CONFIRMATION_HMAC_SECRET']]);
@@ -187,6 +197,170 @@ describe('envSchema', () => {
     ])('rejects %s value', (_case, value) => {
       expect(issuePaths({ ...base, BCRYPT_ROUNDS: value })).toEqual([
         ['BCRYPT_ROUNDS'],
+      ]);
+    });
+  });
+
+  describe('LOGIN_EMAIL_CONFIRMATION_ENABLED', () => {
+    it.each([
+      ['true', true],
+      ['false', false],
+    ])('parses "%s"', (value, expected) => {
+      const result = envSchema.safeParse({
+        ...base,
+        LOGIN_EMAIL_CONFIRMATION_ENABLED: value,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.data?.LOGIN_EMAIL_CONFIRMATION_ENABLED).toBe(expected);
+    });
+
+    it('rejects non-boolean value', () => {
+      expect(
+        issuePaths({ ...base, LOGIN_EMAIL_CONFIRMATION_ENABLED: 'abc' }),
+      ).toEqual([['LOGIN_EMAIL_CONFIRMATION_ENABLED']]);
+    });
+  });
+
+  describe('LOGIN_EMAIL_CONFIRMATION_METHOD', () => {
+    it('accepts magic_link', () => {
+      const result = envSchema.safeParse({
+        ...base,
+        LOGIN_EMAIL_CONFIRMATION_METHOD: 'magic_link',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.data?.LOGIN_EMAIL_CONFIRMATION_METHOD).toBe('magic_link');
+    });
+
+    it('rejects unknown method', () => {
+      expect(
+        issuePaths({
+          ...base,
+          LOGIN_EMAIL_CONFIRMATION_METHOD:
+            'sms' as RawEnv['LOGIN_EMAIL_CONFIRMATION_METHOD'],
+        }),
+      ).toEqual([['LOGIN_EMAIL_CONFIRMATION_METHOD']]);
+    });
+  });
+
+  describe.each([
+    'JWT_ACCESS_SECRET',
+    'JWT_REFRESH_SECRET',
+    'LOGIN_CHALLENGE_HMAC_KEY',
+    'CONFIRMATION_HMAC_SECRET',
+  ] as const)('%s (secret)', (key) => {
+    it('is required', () => {
+      const { [key]: _secret, ...rest } = base;
+      expect(issuePaths(rest as RawEnv)).toEqual([[key]]);
+    });
+
+    it('accepts exactly 32 bytes', () => {
+      expect(
+        envSchema.safeParse({ ...base, [key]: 'z'.repeat(32) }).success,
+      ).toBe(true);
+    });
+
+    it.each([
+      ['empty', ''],
+      ['31 bytes', 'z'.repeat(31)],
+      ['32 spaces', ' '.repeat(32)],
+      ['whitespace inside', `${'z'.repeat(16)} ${'z'.repeat(16)}`],
+    ])('rejects %s', (_case, value) => {
+      expect(issuePaths({ ...base, [key]: value })).toEqual([[key]]);
+    });
+  });
+
+  it('counts secret length in bytes, not chars', () => {
+    // 16 chars, 32 bytes in UTF-8
+    expect(
+      envSchema.safeParse({ ...base, JWT_ACCESS_SECRET: 'я'.repeat(16) })
+        .success,
+    ).toBe(true);
+  });
+
+  describe('secrets separation', () => {
+    it.each([
+      ['JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET'],
+      ['JWT_ACCESS_SECRET', 'LOGIN_CHALLENGE_HMAC_KEY'],
+      ['JWT_REFRESH_SECRET', 'LOGIN_CHALLENGE_HMAC_KEY'],
+      ['LOGIN_CHALLENGE_HMAC_KEY', 'CONFIRMATION_HMAC_SECRET'],
+      ['JWT_ACCESS_SECRET', 'CONFIRMATION_HMAC_SECRET'],
+    ] as const)('rejects %s equal to %s', (first, second) => {
+      const result = envSchema.safeParse({ ...base, [second]: base[first] });
+
+      expect(result.error?.issues).toEqual([
+        expect.objectContaining({
+          path: [second],
+          message: `must differ from ${first}`,
+        }),
+      ]);
+    });
+
+    it('reports every duplicate when all secrets are equal', () => {
+      const same = 's'.repeat(32);
+      expect(
+        issuePaths({
+          ...base,
+          JWT_ACCESS_SECRET: same,
+          JWT_REFRESH_SECRET: same,
+          LOGIN_CHALLENGE_HMAC_KEY: same,
+          CONFIRMATION_HMAC_SECRET: same,
+        }),
+      ).toEqual([
+        ['JWT_REFRESH_SECRET'],
+        ['LOGIN_CHALLENGE_HMAC_KEY'],
+        ['CONFIRMATION_HMAC_SECRET'],
+      ]);
+    });
+  });
+
+  describe.each(['JWT_ISSUER', 'JWT_AUDIENCE'] as const)('%s', (key) => {
+    it('is required (no default)', () => {
+      const { [key]: _value, ...rest } = base;
+      expect(issuePaths(rest as RawEnv)).toEqual([[key]]);
+    });
+
+    it.each([
+      ['empty', ''],
+      ['whitespace only', '   '],
+    ])('rejects %s value', (_case, value) => {
+      expect(issuePaths({ ...base, [key]: value })).toEqual([[key]]);
+    });
+  });
+
+  describe('FRONTEND_ORIGIN', () => {
+    it('is required', () => {
+      const { FRONTEND_ORIGIN: _origin, ...rest } = base;
+      expect(issuePaths(rest as RawEnv)).toEqual([['FRONTEND_ORIGIN']]);
+    });
+
+    it.each([
+      ['path', 'http://localhost:5173/app'],
+      ['trailing slash', 'http://localhost:5173/'],
+      ['query', 'http://localhost:5173?x=1'],
+      ['not a url', 'localhost'],
+    ])('rejects origin with %s', (_case, value) => {
+      expect(issuePaths({ ...base, FRONTEND_ORIGIN: value })).toEqual([
+        ['FRONTEND_ORIGIN'],
+      ]);
+    });
+  });
+
+  describe('LOGIN_CONFIRM_URL', () => {
+    it('is required even when login confirmation is disabled', () => {
+      const { LOGIN_CONFIRM_URL: _url, ...rest } = base;
+      expect(
+        issuePaths({
+          ...rest,
+          LOGIN_EMAIL_CONFIRMATION_ENABLED: 'false',
+        } as RawEnv),
+      ).toEqual([['LOGIN_CONFIRM_URL']]);
+    });
+
+    it('rejects invalid url', () => {
+      expect(issuePaths({ ...base, LOGIN_CONFIRM_URL: 'not-a-url' })).toEqual([
+        ['LOGIN_CONFIRM_URL'],
       ]);
     });
   });
