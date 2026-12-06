@@ -1,0 +1,289 @@
+import { ConfigService } from '@nestjs/config';
+import { Logger } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import bcrypt from 'bcrypt';
+import { Mock, MockInstance } from 'vitest';
+import { UsersRepository } from '#users/index.js';
+import { User, UserStatus } from '../../generated/prisma/client.js';
+import { LoginDto } from '../dto/login.dto.js';
+import {
+  INVALID_CREDENTIALS_CODE,
+  InvalidCredentialsException,
+} from './login.errors.js';
+import { LoginService } from './login.service.js';
+
+describe('LoginService', () => {
+  const ROUNDS = 4;
+  const dto: LoginDto = { email: 'user@example.com', password: 'Passw0rd!' };
+  const userId = 'user-uuid';
+  const withPassword = (password: string): LoginDto => ({
+    email: dto.email,
+    password,
+  });
+
+  let service: LoginService;
+  let usersRepository: {
+    getUserByEmail: Mock<UsersRepository['getUserByEmail']>;
+  };
+  let hashSpy: MockInstance;
+  let compareSpy: MockInstance;
+  let warnSpy: MockInstance<Logger['warn']>;
+  let dummyHash: string;
+
+  const makeUser = async (
+    status: UserStatus,
+    password = dto.password,
+  ): Promise<User> => ({
+    id: userId,
+    email: dto.email,
+    passwordHash: await bcrypt.hash(password, ROUNDS),
+    status,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+
+  const catchError = async (promise: Promise<unknown>): Promise<unknown> => {
+    try {
+      await promise;
+    } catch (err) {
+      return err;
+    }
+    throw new Error('expected promise to reject');
+  };
+
+  beforeEach(async () => {
+    usersRepository = { getUserByEmail: vi.fn() };
+    hashSpy = vi.spyOn(bcrypt, 'hash');
+    compareSpy = vi.spyOn(bcrypt, 'compare');
+    warnSpy = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        LoginService,
+        { provide: UsersRepository, useValue: usersRepository },
+        {
+          provide: ConfigService,
+          useValue: {
+            get: (key: string) =>
+              key === 'BCRYPT_ROUNDS' ? ROUNDS : undefined,
+          },
+        },
+      ],
+    }).compile();
+
+    // compile() не вызывает lifecycle hooks, init() вызывает onModuleInit
+    await moduleRef.init();
+    service = moduleRef.get(LoginService);
+
+    dummyHash = (await hashSpy.mock.results[0]?.value) as string;
+    hashSpy.mockClear();
+    compareSpy.mockClear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('onModuleInit', () => {
+    it('prepares dummy hash once with rounds from config', () => {
+      expect(bcrypt.getRounds(dummyHash)).toBe(ROUNDS);
+    });
+
+    it('does not hash on each login request', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(null);
+
+      await catchError(service.login(dto));
+      await catchError(service.login(dto));
+
+      expect(hashSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('user not found', () => {
+    beforeEach(() => {
+      usersRepository.getUserByEmail.mockResolvedValue(null);
+    });
+
+    it('compares password against dummy hash exactly once', async () => {
+      await catchError(service.login(dto));
+
+      expect(compareSpy).toHaveBeenCalledTimes(1);
+      expect(compareSpy).toHaveBeenCalledWith(dto.password, dummyHash);
+    });
+
+    it('throws InvalidCredentialsException', async () => {
+      await expect(service.login(dto)).rejects.toBeInstanceOf(
+        InvalidCredentialsException,
+      );
+    });
+  });
+
+  describe('existing user', () => {
+    it('compares password against user hash, not dummy hash', async () => {
+      const user = await makeUser('active', 'other-password');
+      usersRepository.getUserByEmail.mockResolvedValue(user);
+
+      await catchError(service.login(dto));
+
+      expect(compareSpy).toHaveBeenCalledTimes(1);
+      expect(compareSpy).toHaveBeenCalledWith(dto.password, user.passwordHash);
+    });
+
+    it('rejects wrong password', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('active', 'other-password'),
+      );
+
+      await expect(service.login(dto)).rejects.toBeInstanceOf(
+        InvalidCredentialsException,
+      );
+    });
+
+    it('rejects correct password of a pending user', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('pending'),
+      );
+
+      await expect(service.login(dto)).rejects.toBeInstanceOf(
+        InvalidCredentialsException,
+      );
+    });
+
+    it('accepts correct password of an active user', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('active'),
+      );
+
+      // пока login ничего не возвращает; шаг 3 заменит это на проверку токенов
+      await expect(service.login(dto)).resolves.toBeUndefined();
+    });
+  });
+
+  describe('password longer than 72 bytes', () => {
+    const password72 = 'a'.repeat(72);
+
+    it('bcrypt itself would accept 72 bytes + any tail (why the check exists)', async () => {
+      const hash = await bcrypt.hash(password72, ROUNDS);
+      expect(await bcrypt.compare(password72 + 'tail', hash)).toBe(true);
+    });
+
+    it('rejects 72-byte password + tail for the owner of the 72-byte password', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('active', password72),
+      );
+
+      await expect(
+        service.login(withPassword(password72 + 'tail')),
+      ).rejects.toBeInstanceOf(InvalidCredentialsException);
+    });
+
+    it('accepts exactly 72 bytes (boundary)', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('active', password72),
+      );
+
+      await expect(
+        service.login(withPassword(password72)),
+      ).resolves.toBeUndefined();
+    });
+
+    it('counts bytes, not characters', async () => {
+      // 'я' — 2 байта в UTF-8: 36 символов = 72 байта, 37 символов = 74 байта
+      const cyrillic72 = 'я'.repeat(36);
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('active', cyrillic72),
+      );
+
+      await expect(
+        service.login(withPassword(cyrillic72)),
+      ).resolves.toBeUndefined();
+      await expect(
+        service.login(withPassword(cyrillic72 + 'я')),
+      ).rejects.toBeInstanceOf(InvalidCredentialsException);
+    });
+
+    it('compares against dummy hash once and logs password_too_long', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('active', password72),
+      );
+
+      await catchError(service.login(withPassword(password72 + 'x')));
+
+      expect(compareSpy).toHaveBeenCalledTimes(1);
+      expect(compareSpy).toHaveBeenCalledWith(password72 + 'x', dummyHash);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'password_too_long', userId }),
+      );
+    });
+  });
+
+  describe('neutral failure', () => {
+    const scenarios: [string, () => Promise<User | null>][] = [
+      ['user_not_found', async () => null],
+      ['invalid_password', () => makeUser('active', 'other-password')],
+      ['not_active', () => makeUser('pending')],
+    ];
+
+    it('returns identical response body for every reason', async () => {
+      const bodies: unknown[] = [];
+      for (const [, arrange] of scenarios) {
+        usersRepository.getUserByEmail.mockResolvedValue(await arrange());
+        const err = (await catchError(
+          service.login(dto),
+        )) as InvalidCredentialsException;
+        bodies.push(err.getResponse());
+      }
+
+      expect(bodies[0]).toEqual({
+        statusCode: 401,
+        code: INVALID_CREDENTIALS_CODE,
+        message: 'Invalid email or password',
+      });
+      expect(bodies[1]).toEqual(bodies[0]);
+      expect(bodies[2]).toEqual(bodies[0]);
+    });
+
+    it.each(scenarios)(
+      'runs exactly one bcrypt.compare for %s (equal timing)',
+      async (_reason, arrange) => {
+        usersRepository.getUserByEmail.mockResolvedValue(await arrange());
+
+        await catchError(service.login(dto));
+
+        expect(compareSpy).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(scenarios)(
+      'logs reason %s without email or password',
+      async (reason, arrange) => {
+        usersRepository.getUserByEmail.mockResolvedValue(await arrange());
+
+        await catchError(service.login(dto));
+
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ event: 'login.failed', reason }),
+        );
+        const logged = JSON.stringify(warnSpy.mock.calls);
+        expect(logged).not.toContain(dto.email);
+        expect(logged).not.toContain(dto.password);
+      },
+    );
+
+    it('logs userId only when user is known', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(null);
+      await catchError(service.login(dto));
+      expect(warnSpy.mock.calls[0]?.[0]).toMatchObject({ userId: undefined });
+
+      warnSpy.mockClear();
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('pending'),
+      );
+      await catchError(service.login(dto));
+      expect(warnSpy.mock.calls[0]?.[0]).toMatchObject({ userId });
+    });
+  });
+});

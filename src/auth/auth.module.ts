@@ -6,6 +6,7 @@ import { ConfirmationSecretService } from './confirmation/confirmation-secret.se
 import { EmailConfirmationAttemptsRepository } from './confirmation/email-confirmation-attempts.repository.js';
 import { MailerModule } from '../mailer/mailer.module.js';
 import { RegistrationConfirmationService } from './confirmation/registration-confirmation.service.js';
+import { LoginService } from './login/login.service.js';
 
 @Module({
   controllers: [AuthController],
@@ -15,6 +16,7 @@ import { RegistrationConfirmationService } from './confirmation/registration-con
     ConfirmationSecretService,
     EmailConfirmationAttemptsRepository,
     RegistrationConfirmationService,
+    LoginService,
   ],
 })
 export class AuthModule {}

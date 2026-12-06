@@ -22,6 +22,8 @@ import {
 import { RegistrationConfirmationService } from './confirmation/registration-confirmation.service.js';
 import { ConfirmDto } from './dto/confirm-registration.dto.js';
 import { ResendType } from './dto/resend.dto.js';
+import { LoginDto } from './dto/login.dto.js';
+import { LoginService } from './login/login.service.js';
 
 @Injectable()
 export class AuthService {
@@ -32,6 +34,7 @@ export class AuthService {
     private readonly configService: ConfigService<Env, true>,
     private readonly registrationConfirmationService: RegistrationConfirmationService,
     private readonly transactionHost: TransactionHost,
+    private readonly loginService: LoginService,
   ) {}
 
   async register(
@@ -153,5 +156,9 @@ export class AuthService {
     });
 
     return this.registrationConfirmationService.toResponse(method, attemptId);
+  }
+
+  async login(loginDto: LoginDto) {
+    return await this.loginService.login(loginDto);
   }
 }

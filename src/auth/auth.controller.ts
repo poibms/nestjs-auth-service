@@ -29,6 +29,7 @@ import {
   confirmationRequiredSchema,
   registeredUserSchema,
 } from './confirmation/confirmation.types.js';
+import { LoginDto, loginSchema } from './dto/login.dto.js';
 
 @Controller('auth')
 export class AuthController {
@@ -95,5 +96,11 @@ export class AuthController {
   @HttpCode(202)
   async resend(@Body({ schema: resendSchema }) resendDto: ResendType) {
     return this.authService.resend(resendDto);
+  }
+
+  @UseGuards(ThrottlerGuard)
+  @Post('login')
+  async login(@Body({ schema: loginSchema }) loginDto: LoginDto) {
+    return this.authService.login(loginDto);
   }
 }

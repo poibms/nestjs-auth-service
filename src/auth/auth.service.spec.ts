@@ -16,6 +16,7 @@ import { TransactionHost } from '@nestjs-cls/transactional';
 import { RegistrationConfirmationService } from './confirmation/registration-confirmation.service.js';
 import { ConfirmationRequiredResponse } from './confirmation/confirmation.types.js';
 import { User } from '../generated/prisma/client.js';
+import { LoginService } from './login/login.service.js';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -74,6 +75,7 @@ describe('AuthService', () => {
           useValue: { get: (key: string) => config[key] },
         },
         { provide: TransactionHost, useValue: transactionHost },
+        { provide: LoginService, useValue: { login: vi.fn() } },
       ],
     }).compile();
 
