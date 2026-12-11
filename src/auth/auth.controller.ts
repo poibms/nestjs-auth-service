@@ -30,10 +30,20 @@ import {
   registeredUserSchema,
 } from './confirmation/confirmation.types.js';
 import { LoginDto, loginSchema } from './dto/login.dto.js';
+import { HttpAdapterHost } from '@nestjs/core';
+import {
+  ACCESS_TOKEN_COOKIE,
+  ACCESS_TOKEN_COOKIE_OPTIONS,
+  REFRESH_TOKEN_COOKIE,
+  REFRESH_TOKEN_COOKIE_OPTIONS,
+} from './tokens/auth-cookies.js';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly adapterHost: HttpAdapterHost,
+  ) {}
 
   @ApiCreatedResponse({
     standardSchema: registeredUserSchema,
@@ -100,7 +110,25 @@ export class AuthController {
 
   @UseGuards(ThrottlerGuard)
   @Post('login')
-  async login(@Body({ schema: loginSchema }) loginDto: LoginDto) {
-    return this.authService.login(loginDto);
+  async login(
+    @Body({ schema: loginSchema }) loginDto: LoginDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.authService.login(loginDto);
+    const { httpAdapter } = this.adapterHost;
+    httpAdapter.setCookie(
+      res,
+      ACCESS_TOKEN_COOKIE,
+      result.accessToken,
+      ACCESS_TOKEN_COOKIE_OPTIONS,
+    );
+    httpAdapter.setCookie(
+      res,
+      REFRESH_TOKEN_COOKIE,
+      result.refreshToken,
+      REFRESH_TOKEN_COOKIE_OPTIONS,
+    );
+
+    res.status(HttpStatus.NO_CONTENT);
   }
 }

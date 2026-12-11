@@ -11,17 +11,22 @@ import {
   InvalidCredentialsException,
 } from './login.errors.js';
 import { LoginService } from './login.service.js';
+import { TokenService } from '../tokens/token.service.js';
 
 describe('LoginService', () => {
   const ROUNDS = 4;
   const dto: LoginDto = { email: 'user@example.com', password: 'Passw0rd!' };
   const userId = 'user-uuid';
+  const tokens = { accessToken: 'access.jwt', refreshToken: 'refresh.jwt' };
   const withPassword = (password: string): LoginDto => ({
     email: dto.email,
     password,
   });
 
   let service: LoginService;
+  let tokenService: {
+    signPair: Mock<TokenService['signPair']>;
+  };
   let usersRepository: {
     getUserByEmail: Mock<UsersRepository['getUserByEmail']>;
   };
@@ -59,6 +64,8 @@ describe('LoginService', () => {
       .spyOn(Logger.prototype, 'warn')
       .mockImplementation(() => undefined);
 
+    tokenService = { signPair: vi.fn().mockResolvedValue(tokens) };
+
     const moduleRef = await Test.createTestingModule({
       providers: [
         LoginService,
@@ -70,10 +77,13 @@ describe('LoginService', () => {
               key === 'BCRYPT_ROUNDS' ? ROUNDS : undefined,
           },
         },
+        {
+          provide: TokenService,
+          useValue: tokenService,
+        },
       ],
     }).compile();
 
-    // compile() не вызывает lifecycle hooks, init() вызывает onModuleInit
     await moduleRef.init();
     service = moduleRef.get(LoginService);
 
@@ -156,8 +166,19 @@ describe('LoginService', () => {
         await makeUser('active'),
       );
 
-      // пока login ничего не возвращает; шаг 3 заменит это на проверку токенов
-      await expect(service.login(dto)).resolves.toBeUndefined();
+      await expect(service.login(dto)).resolves.toEqual(tokens);
+      expect(tokenService.signPair).toHaveBeenCalledTimes(1);
+      expect(tokenService.signPair).toHaveBeenCalledWith(userId);
+    });
+
+    it('propagates token signing failure', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('active'),
+      );
+      const failure = new Error('sign failed');
+      tokenService.signPair.mockRejectedValue(failure);
+
+      await expect(service.login(dto)).rejects.toBe(failure);
     });
   });
 
@@ -184,21 +205,20 @@ describe('LoginService', () => {
         await makeUser('active', password72),
       );
 
-      await expect(
-        service.login(withPassword(password72)),
-      ).resolves.toBeUndefined();
+      await expect(service.login(withPassword(password72))).resolves.toEqual(
+        tokens,
+      );
     });
 
     it('counts bytes, not characters', async () => {
-      // 'я' — 2 байта в UTF-8: 36 символов = 72 байта, 37 символов = 74 байта
       const cyrillic72 = 'я'.repeat(36);
       usersRepository.getUserByEmail.mockResolvedValue(
         await makeUser('active', cyrillic72),
       );
 
-      await expect(
-        service.login(withPassword(cyrillic72)),
-      ).resolves.toBeUndefined();
+      await expect(service.login(withPassword(cyrillic72))).resolves.toEqual(
+        tokens,
+      );
       await expect(
         service.login(withPassword(cyrillic72 + 'я')),
       ).rejects.toBeInstanceOf(InvalidCredentialsException);
@@ -220,6 +240,24 @@ describe('LoginService', () => {
   });
 
   describe('neutral failure', () => {
+    it.each([
+      ['user_not_found', async () => null],
+      ['invalid_password', () => makeUser('active', 'other-password')],
+      ['not_active', () => makeUser('pending')],
+      ['password_too_long', () => makeUser('active')],
+    ] as [string, () => Promise<User | null>][])(
+      'does not sign tokens for %s',
+      async (reason, arrange) => {
+        usersRepository.getUserByEmail.mockResolvedValue(await arrange());
+        const input =
+          reason === 'password_too_long' ? withPassword('a'.repeat(73)) : dto;
+
+        await catchError(service.login(input));
+
+        expect(tokenService.signPair).not.toHaveBeenCalled();
+      },
+    );
+
     const scenarios: [string, () => Promise<User | null>][] = [
       ['user_not_found', async () => null],
       ['invalid_password', () => makeUser('active', 'other-password')],

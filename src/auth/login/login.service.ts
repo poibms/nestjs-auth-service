@@ -6,6 +6,7 @@ import { ConfigService } from '@nestjs/config';
 import { UsersRepository } from '#users/index.js';
 import { LoginDto } from '../dto/login.dto.js';
 import { InvalidCredentialsException } from './login.errors.js';
+import { TokenService } from '../tokens/token.service.js';
 
 export const BCRYPT_MAX_PASSWORD_BYTES = 72;
 
@@ -17,6 +18,7 @@ export class LoginService implements OnModuleInit {
   constructor(
     private readonly configService: ConfigService<Env, true>,
     private readonly usersRepository: UsersRepository,
+    private readonly tokenService: TokenService,
   ) {}
 
   async onModuleInit() {
@@ -49,6 +51,8 @@ export class LoginService implements OnModuleInit {
     if (user.status !== 'active') {
       this.throwUnauthorized('not_active', user.id);
     }
+
+    return await this.tokenService.signPair(user.id);
   }
 
   private throwUnauthorized(reason: string, userId?: string): never {

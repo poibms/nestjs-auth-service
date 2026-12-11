@@ -7,16 +7,19 @@ import { EmailConfirmationAttemptsRepository } from './confirmation/email-confir
 import { MailerModule } from '../mailer/mailer.module.js';
 import { RegistrationConfirmationService } from './confirmation/registration-confirmation.service.js';
 import { LoginService } from './login/login.service.js';
+import { TokenService } from './tokens/token.service.js';
+import { JwtModule } from '@nestjs/jwt';
 
 @Module({
   controllers: [AuthController],
-  imports: [UsersModule, MailerModule],
+  imports: [UsersModule, MailerModule, JwtModule.register({})],
   providers: [
     AuthService,
     ConfirmationSecretService,
     EmailConfirmationAttemptsRepository,
     RegistrationConfirmationService,
     LoginService,
+    TokenService,
   ],
 })
 export class AuthModule {}
