@@ -18,6 +18,7 @@ import {
   EmailConfirmationAttempt,
   User,
 } from '../../generated/prisma/client.js';
+import { CONFIRMATION_HMAC } from './confirmation-secret.providers.js';
 
 describe('RegistrationConfirmationService', () => {
   let service: RegistrationConfirmationService;
@@ -95,7 +96,7 @@ describe('RegistrationConfirmationService', () => {
           provide: EmailConfirmationAttemptsRepository,
           useValue: attemptsRepository,
         },
-        { provide: ConfirmationSecretService, useValue: secretService },
+        { provide: CONFIRMATION_HMAC, useValue: secretService },
         { provide: MailerService, useValue: mailerService },
         { provide: UsersRepository, useValue: usersRepository },
         { provide: TransactionHost, useValue: transactionHost },

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   HttpException,
   HttpStatus,
+  Inject,
   Injectable,
   Logger,
   ServiceUnavailableException,
@@ -36,6 +37,7 @@ import {
 } from '../dto/confirm-registration.dto.js';
 import { UsersRepository } from '#users/users.repository.js';
 import { TransactionHost } from '@nestjs-cls/transactional';
+import { CONFIRMATION_HMAC } from './confirmation-secret.providers.js';
 
 interface SecretStrategy {
   generate(): string;
@@ -50,6 +52,7 @@ export class RegistrationConfirmationService {
   constructor(
     private readonly mailerService: MailerService,
     private readonly emailConfirmationAttemptsRepository: EmailConfirmationAttemptsRepository,
+    @Inject(CONFIRMATION_HMAC)
     private readonly confirmationSecretService: ConfirmationSecretService,
     private readonly configService: ConfigService<Env, true>,
     private readonly usersRepository: UsersRepository,

@@ -8,6 +8,7 @@ import { RegistrationConfirmationService } from '../src/auth/confirmation/regist
 import { ConfirmationMethod } from '../src/generated/prisma/enums.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { resetDatabase } from './utils/reset-database.js';
+import { CONFIRMATION_HMAC } from '../src/auth/confirmation/confirmation-secret.providers.js';
 
 describe('Confirmation races with resend (e2e)', () => {
   const code = '123456';
@@ -29,7 +30,7 @@ describe('Confirmation races with resend (e2e)', () => {
 
     prisma = app.get(PrismaService);
     attempts = app.get(EmailConfirmationAttemptsRepository);
-    secrets = app.get(ConfirmationSecretService);
+    secrets = app.get(CONFIRMATION_HMAC);
     service = app.get(RegistrationConfirmationService);
   });
 
