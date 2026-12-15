@@ -27,6 +27,7 @@ export class LoginChallengesRepository {
   }
 
   async create(data: {
+    id: string;
     userId: string;
     method: ConfirmationMethod;
     secretHash: string;

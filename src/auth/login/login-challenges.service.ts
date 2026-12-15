@@ -1,0 +1,132 @@
+import {
+  HttpException,
+  Inject,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { TransactionHost } from '@nestjs-cls/transactional';
+import { randomUUID } from 'node:crypto';
+import { Env } from '../../config/env.schema.js';
+import { ConfirmationMethod } from '../../generated/prisma/enums.js';
+import { ConfirmationSecretService } from '../confirmation/confirmation-secret.service.js';
+import { LOGIN_HMAC } from '../confirmation/confirmation-secret.providers.js';
+import { LoginChallengesRepository } from './login-challenges.repository.js';
+import {
+  InvalidCredentialsException,
+  LoginCooldownException,
+} from './login.errors.js';
+
+export const LOGIN_RESEND_COOLDOWN_SECONDS = 60;
+
+interface LoginSecretStrategy {
+  generate(): string;
+  hash(attemptId: string, secret: string): string;
+}
+
+export interface StartedLoginChallenge {
+  attemptId: string;
+  method: ConfirmationMethod;
+  secret: string;
+}
+
+@Injectable()
+export class LoginChallengesService {
+  private readonly logger = new Logger(LoginChallengesService.name);
+
+  constructor(
+    private readonly loginChallengesRepository: LoginChallengesRepository,
+    private readonly transactionHost: TransactionHost,
+    @Inject(LOGIN_HMAC)
+    private readonly confirmationSecretService: ConfirmationSecretService,
+    private readonly configService: ConfigService<Env, true>,
+  ) {}
+
+  async start(userId: string, now: Date): Promise<StartedLoginChallenge> {
+    const existing =
+      await this.loginChallengesRepository.findActiveByUserId(userId);
+    if (existing) this.assertCooldownPassed(existing.issuedAt, now);
+
+    try {
+      return await this.transactionHost.withTransaction(async () => {
+        await this.lockAndReplacePrevious(userId, now);
+
+        const method = this.configService.get(
+          'LOGIN_EMAIL_CONFIRMATION_METHOD',
+          { infer: true },
+        );
+        const strategy = this.strategies[method];
+        const attemptId = randomUUID();
+        const secret = strategy.generate();
+
+        await this.loginChallengesRepository.create({
+          id: attemptId,
+          userId,
+          method,
+          secretHash: strategy.hash(attemptId, secret),
+          issuedAt: now,
+        });
+
+        return { attemptId, method, secret };
+      });
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+
+      this.logger.error(
+        { event: 'login.challenge_failed', userId },
+        err instanceof Error ? err.stack : undefined,
+      );
+      throw new ServiceUnavailableException();
+    }
+  }
+
+  private readonly strategies: Record<ConfirmationMethod, LoginSecretStrategy> =
+    {
+      otp: {
+        generate: () => this.confirmationSecretService.generateOtp(),
+        hash: (attemptId, code) =>
+          this.confirmationSecretService.hashOtp(attemptId, code),
+      },
+      magic_link: {
+        generate: () => this.confirmationSecretService.generateToken(),
+        hash: (_attemptId, token) =>
+          this.confirmationSecretService.hashToken(token),
+      },
+    };
+
+  private async lockAndReplacePrevious(
+    userId: string,
+    now: Date,
+  ): Promise<void> {
+    const user = await this.loginChallengesRepository.lockUserForUpdate(userId);
+    if (!user || user.status !== 'active') {
+      throw new InvalidCredentialsException();
+    }
+
+    const previous =
+      await this.loginChallengesRepository.lockActiveByUserId(userId);
+    if (!previous) return;
+
+    this.assertCooldownPassed(previous.issuedAt, now);
+
+    const closed = await this.loginChallengesRepository.close({
+      attemptId: previous.id,
+      closeReason: 'replaced',
+      now,
+    });
+    if (!closed) {
+      throw new Error('Locked login challenge could not be closed');
+    }
+  }
+
+  private assertCooldownPassed(issuedAt: Date, now: Date): void {
+    const cooldownMs = LOGIN_RESEND_COOLDOWN_SECONDS * 1000;
+    const elapsedMs = now.getTime() - issuedAt.getTime();
+    if (elapsedMs < cooldownMs) {
+      throw new LoginCooldownException(
+        Math.ceil((cooldownMs - elapsedMs) / 1000),
+      );
+    }
+  }
+}

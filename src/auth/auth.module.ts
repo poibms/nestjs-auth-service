@@ -7,6 +7,8 @@ import { EmailConfirmationAttemptsRepository } from './confirmation/email-confir
 import { MailerModule } from '../mailer/mailer.module.js';
 import { RegistrationConfirmationService } from './confirmation/registration-confirmation.service.js';
 import { LoginService } from './login/login.service.js';
+import { LoginChallengesRepository } from './login/login-challenges.repository.js';
+import { LoginChallengesService } from './login/login-challenges.service.js';
 import { TokenService } from './tokens/token.service.js';
 import { JwtModule } from '@nestjs/jwt';
 
@@ -18,6 +20,8 @@ import { JwtModule } from '@nestjs/jwt';
     EmailConfirmationAttemptsRepository,
     RegistrationConfirmationService,
     LoginService,
+    LoginChallengesRepository,
+    LoginChallengesService,
     TokenService,
     ...confirmationSecretProviders,
   ],
