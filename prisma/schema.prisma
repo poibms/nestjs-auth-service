@@ -134,7 +134,7 @@ model LoginChallenge {
   id          String                     @id @default(uuid(7)) @db.Uuid
   userId      String                     @db.Uuid
   method      ConfirmationMethod
-  secretHash  String                     @db.Char(64)
+  secretHash  String                     @unique @db.Char(64)
   issuedAt    DateTime
   attempts    Int                        @default(0)
   closedAt    DateTime?

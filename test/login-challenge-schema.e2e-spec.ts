@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { randomBytes } from 'node:crypto';
 import { AppModule } from '../src/app.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { resetDatabase } from './utils/reset-database.js';
@@ -48,12 +49,13 @@ describe('LoginChallenge schema constraints (e2e)', () => {
   const createChallenge = (
     userId: string,
     closed?: { closedAt?: Date; closeReason?: 'replaced' | 'confirmed' },
+    secretHash = randomBytes(32).toString('hex'),
   ) =>
     prisma.loginChallenge.create({
       data: {
         userId,
         method: 'otp',
-        secretHash: 'a'.repeat(64),
+        secretHash,
         issuedAt: new Date(),
         ...closed,
       },
@@ -126,6 +128,18 @@ describe('LoginChallenge schema constraints (e2e)', () => {
         'LoginChallenge_close_consistency_check',
       );
     });
+  });
+
+  it('rejects a duplicate secretHash', async () => {
+    const first = await createUser('first@login.test');
+    const second = await createUser('second@login.test');
+    const { secretHash } = await createChallenge(first.id);
+
+    await expectViolation(
+      createChallenge(second.id, undefined, secretHash),
+      'P2002',
+      'LoginChallenge_secretHash_key',
+    );
   });
 
   it('deletes challenges together with the user', async () => {
