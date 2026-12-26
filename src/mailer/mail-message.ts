@@ -4,3 +4,5 @@ export interface MailMessage {
   text: string;
   html: string;
 }
+
+export type MailContent = Omit<MailMessage, 'to'>;

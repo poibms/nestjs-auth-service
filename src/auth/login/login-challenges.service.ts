@@ -17,12 +17,17 @@ import {
   InvalidCredentialsException,
   LoginCooldownException,
 } from './login.errors.js';
-
-export const LOGIN_RESEND_COOLDOWN_SECONDS = 60;
+import { LOGIN_RESEND_COOLDOWN_SECONDS } from './login.constants.js';
+import {
+  generateLoginMagicLinkMail,
+  generateLoginOtpMail,
+} from './login-mail.builder.js';
+import { MailContent } from '../../mailer/mail-message.js';
 
 interface LoginSecretStrategy {
   generate(): string;
   hash(attemptId: string, secret: string): string;
+  buildMail(secret: string): MailContent;
 }
 
 export interface StartedLoginChallenge {
@@ -87,11 +92,17 @@ export class LoginChallengesService {
         generate: () => this.confirmationSecretService.generateOtp(),
         hash: (attemptId, code) =>
           this.confirmationSecretService.hashOtp(attemptId, code),
+        buildMail: (code) => generateLoginOtpMail(code),
       },
       magic_link: {
         generate: () => this.confirmationSecretService.generateToken(),
         hash: (_attemptId, token) =>
           this.confirmationSecretService.hashToken(token),
+        buildMail: (token) =>
+          generateLoginMagicLinkMail(
+            token,
+            this.configService.get('LOGIN_CONFIRM_URL', { infer: true }),
+          ),
       },
     };
 

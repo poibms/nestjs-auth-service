@@ -22,7 +22,6 @@ import {
 import {
   ConfirmationFailureReason,
   ConfirmationRequiredResponse,
-  MailContent,
   RegisteredUserResponse,
   SendConfirmationEmailParams,
 } from './confirmation.types.js';
@@ -38,6 +37,7 @@ import {
 import { UsersRepository } from '#users/users.repository.js';
 import { TransactionHost } from '@nestjs-cls/transactional';
 import { CONFIRMATION_HMAC } from './confirmation-secret.providers.js';
+import { MailContent } from '../../mailer/mail-message.js';
 
 interface SecretStrategy {
   generate(): string;
