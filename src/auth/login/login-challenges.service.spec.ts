@@ -6,7 +6,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { TransactionHost } from '@nestjs-cls/transactional';
-import { Mock } from 'vitest';
+import { Mock, MockInstance } from 'vitest';
 import {
   ConfirmationMethod,
   LoginChallenge,
@@ -14,19 +14,23 @@ import {
 } from '../../generated/prisma/client.js';
 import { ConfirmationSecretService } from '../confirmation/confirmation-secret.service.js';
 import { LOGIN_HMAC } from '../confirmation/confirmation-secret.providers.js';
+import { MailerService } from '../../mailer/mailer.service.js';
 import { LoginChallengesRepository } from './login-challenges.repository.js';
 import { LoginChallengesService } from './login-challenges.service.js';
 import {
   INVALID_CREDENTIALS_CODE,
   InvalidCredentialsException,
   LOGIN_COOLDOWN_CODE,
+  LOGIN_MAIL_FAILED_CODE,
+  LoginChallengeMailFailedException,
   LoginCooldownException,
 } from './login.errors.js';
 
-describe('LoginChallengesService.start', () => {
+describe('LoginChallengesService', () => {
   const userId = 'user-uuid';
   const now = new Date('2026-12-15T12:00:00.000Z');
   const secondsAgo = (s: number) => new Date(now.getTime() - s * 1000);
+  const confirmUrl = 'http://localhost:5173/confirm-login';
   const secrets = new ConfirmationSecretService('login-test-hmac-key');
 
   let service: LoginChallengesService;
@@ -38,6 +42,7 @@ describe('LoginChallengesService.start', () => {
     close: Mock<LoginChallengesRepository['close']>;
     create: Mock<LoginChallengesRepository['create']>;
   };
+  let mailer: { send: Mock<MailerService['send']> };
   let transactionHost: { withTransaction: Mock };
 
   const activeChallenge = (issuedAt: Date): LoginChallenge => ({
@@ -75,6 +80,7 @@ describe('LoginChallengesService.start', () => {
         ...data,
       })),
     };
+    mailer = { send: vi.fn().mockResolvedValue(undefined) };
     transactionHost = {
       withTransaction: vi.fn((fn: () => Promise<unknown>) => fn()),
     };
@@ -86,12 +92,17 @@ describe('LoginChallengesService.start', () => {
         LoginChallengesService,
         { provide: LoginChallengesRepository, useValue: repo },
         { provide: TransactionHost, useValue: transactionHost },
+        { provide: MailerService, useValue: mailer },
         { provide: LOGIN_HMAC, useValue: secrets },
         {
           provide: ConfigService,
           useValue: {
             get: (key: string) =>
-              key === 'LOGIN_EMAIL_CONFIRMATION_METHOD' ? method : undefined,
+              ({
+                LOGIN_EMAIL_CONFIRMATION_METHOD: method,
+                LOGIN_CONFIRM_URL: confirmUrl,
+                REGISTRATION_CONFIRM_URL: 'http://localhost:5173/confirm-email',
+              })[key],
           },
         },
       ],
@@ -320,5 +331,114 @@ describe('LoginChallengesService.start', () => {
         secrets.hashToken(result.secret),
       );
     });
+  });
+
+  describe('sendEmail', () => {
+    const email = 'user@login.test';
+    const attemptId = 'attempt-uuid';
+    const cases: { method: ConfirmationMethod; secret: string }[] = [
+      { method: 'otp', secret: '482913' },
+      { method: 'magic_link', secret: 'magic-link-token' },
+    ];
+    // SMTP servers quote the recipient address in the rejection.
+    const smtpError = Object.assign(
+      new Error(`550 5.1.1 <${email}>: Recipient address rejected`),
+      { code: 'EENVELOPE', responseCode: 550 },
+    );
+
+    let logSpy: MockInstance<Logger['log']>;
+    let errorSpy: MockInstance<Logger['error']>;
+
+    beforeEach(() => {
+      logSpy = vi.spyOn(Logger.prototype, 'log').mockReturnValue(undefined);
+      errorSpy = vi.spyOn(Logger.prototype, 'error').mockReturnValue(undefined);
+    });
+
+    it('otp: sends the code to the user', async () => {
+      await service.sendEmail({ email, attemptId, ...cases[0] });
+
+      expect(mailer.send).toHaveBeenCalledTimes(1);
+      const message = mailer.send.mock.calls[0][0];
+      expect(message.to).toBe(email);
+      expect(message.text).toContain('482913');
+    });
+
+    it('magic_link: sends a link to the login confirm url', async () => {
+      await service.sendEmail({ email, attemptId, ...cases[1] });
+
+      expect(mailer.send).toHaveBeenCalledTimes(1);
+      const message = mailer.send.mock.calls[0][0];
+      expect(message.to).toBe(email);
+      expect(message.text).toContain(`${confirmUrl}?token=magic-link-token`);
+    });
+
+    it.each(cases)(
+      '$method: SMTP failure → 503 with attempt data, without the secret',
+      async ({ method, secret }) => {
+        mailer.send.mockRejectedValue(smtpError);
+
+        const err = await catchError(
+          service.sendEmail({ email, attemptId, method, secret }),
+        );
+
+        expect(err).toBeInstanceOf(LoginChallengeMailFailedException);
+        const exception = err as LoginChallengeMailFailedException;
+        expect(exception.getStatus()).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+        expect(exception.getResponse()).toEqual({
+          statusCode: HttpStatus.SERVICE_UNAVAILABLE,
+          code: LOGIN_MAIL_FAILED_CODE,
+          confirmationRequired: true,
+          method,
+          attemptId,
+          retryAfterSeconds: 60,
+          message: 'Sign-in email could not be sent',
+        });
+      },
+    );
+
+    it('logs the sent event only after a successful send', async () => {
+      await service.sendEmail({ email, attemptId, ...cases[0] });
+
+      expect(logSpy).toHaveBeenCalledWith({
+        event: 'login.email_sent',
+        attemptId,
+        method: 'otp',
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    it('logs the failed event with SMTP codes', async () => {
+      mailer.send.mockRejectedValue(smtpError);
+
+      await catchError(service.sendEmail({ email, attemptId, ...cases[0] }));
+
+      expect(errorSpy).toHaveBeenCalledWith({
+        event: 'login.email_failed',
+        attemptId,
+        method: 'otp',
+        errorName: 'Error',
+        errorCode: 'EENVELOPE',
+        responseCode: 550,
+      });
+      expect(logSpy).not.toHaveBeenCalled();
+    });
+
+    it.each(cases)(
+      '$method: never logs the secret or the email',
+      async ({ method, secret }) => {
+        const params = { email, attemptId, method, secret };
+        await service.sendEmail(params);
+        mailer.send.mockRejectedValue(smtpError);
+        await catchError(service.sendEmail(params));
+
+        const logged = JSON.stringify([
+          ...logSpy.mock.calls,
+          ...errorSpy.mock.calls,
+        ]);
+        expect(logged).toContain('login.email_failed');
+        expect(logged).not.toContain(secret);
+        expect(logged).not.toContain(email);
+      },
+    );
   });
 });

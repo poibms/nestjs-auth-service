@@ -37,6 +37,7 @@ import {
 import { UsersRepository } from '#users/users.repository.js';
 import { TransactionHost } from '@nestjs-cls/transactional';
 import { CONFIRMATION_HMAC } from './confirmation-secret.providers.js';
+import { getMailErrorDetails } from '../../mailer/mail-error.js';
 import { MailContent } from '../../mailer/mail-message.js';
 
 interface SecretStrategy {
@@ -178,10 +179,12 @@ export class RegistrationConfirmationService {
       });
       this.logger.log({ event: 'confirmation.email_sent', attemptId, method });
     } catch (err) {
-      this.logger.error(
-        { event: 'confirmation.email_failed', attemptId, method },
-        err instanceof Error ? err.stack : undefined,
-      );
+      this.logger.error({
+        event: 'confirmation.email_failed',
+        attemptId,
+        method,
+        ...getMailErrorDetails(err),
+      });
 
       throw new ServiceUnavailableException(
         'Confirmation email could not be sent',

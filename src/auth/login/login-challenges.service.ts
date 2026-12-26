@@ -15,6 +15,7 @@ import { LOGIN_HMAC } from '../confirmation/confirmation-secret.providers.js';
 import { LoginChallengesRepository } from './login-challenges.repository.js';
 import {
   InvalidCredentialsException,
+  LoginChallengeMailFailedException,
   LoginCooldownException,
 } from './login.errors.js';
 import { LOGIN_RESEND_COOLDOWN_SECONDS } from './login.constants.js';
@@ -22,7 +23,9 @@ import {
   generateLoginMagicLinkMail,
   generateLoginOtpMail,
 } from './login-mail.builder.js';
+import { getMailErrorDetails } from '../../mailer/mail-error.js';
 import { MailContent } from '../../mailer/mail-message.js';
+import { MailerService } from '../../mailer/mailer.service.js';
 
 interface LoginSecretStrategy {
   generate(): string;
@@ -36,6 +39,8 @@ export interface StartedLoginChallenge {
   secret: string;
 }
 
+export type SendLoginEmailParams = StartedLoginChallenge & { email: string };
+
 @Injectable()
 export class LoginChallengesService {
   private readonly logger = new Logger(LoginChallengesService.name);
@@ -46,6 +51,7 @@ export class LoginChallengesService {
     @Inject(LOGIN_HMAC)
     private readonly confirmationSecretService: ConfirmationSecretService,
     private readonly configService: ConfigService<Env, true>,
+    private readonly mailerService: MailerService,
   ) {}
 
   async start(userId: string, now: Date): Promise<StartedLoginChallenge> {
@@ -84,6 +90,28 @@ export class LoginChallengesService {
       );
       throw new ServiceUnavailableException();
     }
+  }
+
+  async sendEmail({
+    email,
+    attemptId,
+    method,
+    secret,
+  }: SendLoginEmailParams): Promise<void> {
+    try {
+      const mail = this.strategies[method].buildMail(secret);
+      await this.mailerService.send({ to: email, ...mail });
+    } catch (err) {
+      this.logger.error({
+        event: 'login.email_failed',
+        attemptId,
+        method,
+        ...getMailErrorDetails(err),
+      });
+      throw new LoginChallengeMailFailedException(method, attemptId);
+    }
+
+    this.logger.log({ event: 'login.email_sent', attemptId, method });
   }
 
   private readonly strategies: Record<ConfirmationMethod, LoginSecretStrategy> =
