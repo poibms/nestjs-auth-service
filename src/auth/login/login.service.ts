@@ -7,8 +7,18 @@ import { UsersRepository } from '#users/index.js';
 import { LoginDto } from '../dto/login.dto.js';
 import { InvalidCredentialsException } from './login.errors.js';
 import { TokenService } from '../tokens/token.service.js';
+import { LoginChallengesService } from './login-challenges.service.js';
+import { ConfirmationMethod } from '../../generated/prisma/enums.js';
 
 export const BCRYPT_MAX_PASSWORD_BYTES = 72;
+
+type LoginResult =
+  | { confirmationRequired: false; accessToken: string; refreshToken: string }
+  | {
+      confirmationRequired: true;
+      attemptId: string;
+      method: ConfirmationMethod;
+    };
 
 @Injectable()
 export class LoginService implements OnModuleInit {
@@ -19,6 +29,7 @@ export class LoginService implements OnModuleInit {
     private readonly configService: ConfigService<Env, true>,
     private readonly usersRepository: UsersRepository,
     private readonly tokenService: TokenService,
+    private readonly loginChallengesService: LoginChallengesService,
   ) {}
 
   async onModuleInit() {
@@ -27,7 +38,7 @@ export class LoginService implements OnModuleInit {
     this.dummyHash = await bcrypt.hash(randomBytes(32).toString('hex'), rounds);
   }
 
-  async login(loginDto: LoginDto) {
+  async login(loginDto: LoginDto): Promise<LoginResult> {
     const user = await this.usersRepository.getUserByEmail(loginDto.email);
     if (!user) {
       await bcrypt.compare(loginDto.password, this.dummyHash);
@@ -52,7 +63,23 @@ export class LoginService implements OnModuleInit {
       this.throwUnauthorized('not_active', user.id);
     }
 
-    return await this.tokenService.signPair(user.id);
+    if (
+      this.configService.get('LOGIN_EMAIL_CONFIRMATION_ENABLED', {
+        infer: true,
+      })
+    ) {
+      const { method, secret, attemptId } =
+        await this.loginChallengesService.start(user.id, new Date());
+      await this.loginChallengesService.sendEmail({
+        email: user.email,
+        attemptId,
+        method,
+        secret,
+      });
+      return { confirmationRequired: true, method, attemptId };
+    }
+    const tokens = await this.tokenService.signPair(user.id);
+    return { confirmationRequired: false, ...tokens };
   }
 
   private throwUnauthorized(reason: string, userId?: string): never {

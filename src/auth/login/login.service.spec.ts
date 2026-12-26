@@ -12,6 +12,16 @@ import {
 } from './login.errors.js';
 import { LoginService } from './login.service.js';
 import { TokenService } from '../tokens/token.service.js';
+import {
+  LoginChallengesService,
+  StartedLoginChallenge,
+} from './login-challenges.service.js';
+
+const loginChallenge: StartedLoginChallenge = {
+  attemptId: 'attempt-uuid',
+  method: 'magic_link',
+  secret: 'x'.repeat(32),
+};
 
 describe('LoginService', () => {
   const ROUNDS = 4;
@@ -30,10 +40,16 @@ describe('LoginService', () => {
   let usersRepository: {
     getUserByEmail: Mock<UsersRepository['getUserByEmail']>;
   };
+  let loginChallengesService: {
+    sendEmail: Mock<LoginChallengesService['sendEmail']>;
+    start: Mock<LoginChallengesService['start']>;
+  };
   let hashSpy: MockInstance;
   let compareSpy: MockInstance;
   let warnSpy: MockInstance<Logger['warn']>;
   let dummyHash: string;
+
+  let config: Record<string, unknown>;
 
   const makeUser = async (
     status: UserStatus,
@@ -57,9 +73,14 @@ describe('LoginService', () => {
   };
 
   beforeEach(async () => {
+    config = { BCRYPT_ROUNDS: ROUNDS, LOGIN_EMAIL_CONFIRMATION_ENABLED: false };
     usersRepository = { getUserByEmail: vi.fn() };
     hashSpy = vi.spyOn(bcrypt, 'hash');
     compareSpy = vi.spyOn(bcrypt, 'compare');
+    loginChallengesService = {
+      sendEmail: vi.fn(),
+      start: vi.fn().mockResolvedValue(loginChallenge),
+    };
     warnSpy = vi
       .spyOn(Logger.prototype, 'warn')
       .mockImplementation(() => undefined);
@@ -72,15 +93,13 @@ describe('LoginService', () => {
         { provide: UsersRepository, useValue: usersRepository },
         {
           provide: ConfigService,
-          useValue: {
-            get: (key: string) =>
-              key === 'BCRYPT_ROUNDS' ? ROUNDS : undefined,
-          },
+          useValue: { get: (key: string) => config[key] },
         },
         {
           provide: TokenService,
           useValue: tokenService,
         },
+        { provide: LoginChallengesService, useValue: loginChallengesService },
       ],
     }).compile();
 
@@ -160,26 +179,6 @@ describe('LoginService', () => {
         InvalidCredentialsException,
       );
     });
-
-    it('accepts correct password of an active user', async () => {
-      usersRepository.getUserByEmail.mockResolvedValue(
-        await makeUser('active'),
-      );
-
-      await expect(service.login(dto)).resolves.toEqual(tokens);
-      expect(tokenService.signPair).toHaveBeenCalledTimes(1);
-      expect(tokenService.signPair).toHaveBeenCalledWith(userId);
-    });
-
-    it('propagates token signing failure', async () => {
-      usersRepository.getUserByEmail.mockResolvedValue(
-        await makeUser('active'),
-      );
-      const failure = new Error('sign failed');
-      tokenService.signPair.mockRejectedValue(failure);
-
-      await expect(service.login(dto)).rejects.toBe(failure);
-    });
   });
 
   describe('password longer than 72 bytes', () => {
@@ -205,9 +204,10 @@ describe('LoginService', () => {
         await makeUser('active', password72),
       );
 
-      await expect(service.login(withPassword(password72))).resolves.toEqual(
-        tokens,
-      );
+      await expect(service.login(withPassword(password72))).resolves.toEqual({
+        confirmationRequired: false,
+        ...tokens,
+      });
     });
 
     it('counts bytes, not characters', async () => {
@@ -216,9 +216,10 @@ describe('LoginService', () => {
         await makeUser('active', cyrillic72),
       );
 
-      await expect(service.login(withPassword(cyrillic72))).resolves.toEqual(
-        tokens,
-      );
+      await expect(service.login(withPassword(cyrillic72))).resolves.toEqual({
+        confirmationRequired: false,
+        ...tokens,
+      });
       await expect(
         service.login(withPassword(cyrillic72 + 'я')),
       ).rejects.toBeInstanceOf(InvalidCredentialsException);
@@ -323,5 +324,98 @@ describe('LoginService', () => {
       await catchError(service.login(dto));
       expect(warnSpy.mock.calls[0]?.[0]).toMatchObject({ userId });
     });
+  });
+
+  describe('confirmation disabled', () => {
+    beforeEach(() => {
+      config.LOGIN_EMAIL_CONFIRMATION_ENABLED = false;
+    });
+
+    it('accepts correct password of an active user', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('active'),
+      );
+
+      await expect(service.login(dto)).resolves.toEqual({
+        confirmationRequired: false,
+        ...tokens,
+      });
+      expect(tokenService.signPair).toHaveBeenCalledTimes(1);
+      expect(tokenService.signPair).toHaveBeenCalledWith(userId);
+      expect(loginChallengesService.start).not.toHaveBeenCalled();
+    });
+
+    it('propagates token signing failure', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('active'),
+      );
+      const failure = new Error('sign failed');
+      tokenService.signPair.mockRejectedValue(failure);
+
+      await expect(service.login(dto)).rejects.toBe(failure);
+    });
+  });
+
+  describe('confirmation enabled', () => {
+    beforeEach(() => {
+      config.LOGIN_EMAIL_CONFIRMATION_ENABLED = true;
+    });
+
+    it('starts a challenge, emails the secret and signs no tokens', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('active'),
+      );
+
+      await expect(service.login(dto)).resolves.toEqual({
+        confirmationRequired: true,
+        method: loginChallenge.method,
+        attemptId: loginChallenge.attemptId,
+      });
+      expect(loginChallengesService.start).toHaveBeenCalledExactlyOnceWith(
+        userId,
+        expect.any(Date),
+      );
+      expect(loginChallengesService.sendEmail).toHaveBeenCalledExactlyOnceWith({
+        email: dto.email,
+        ...loginChallenge,
+      });
+      expect(tokenService.signPair).not.toHaveBeenCalled();
+    });
+
+    it('sends no email when start fails', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('active'),
+      );
+      const failure = new Error('start failed');
+      loginChallengesService.start.mockRejectedValue(failure);
+
+      await expect(service.login(dto)).rejects.toBe(failure);
+      expect(loginChallengesService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('propagates email failure', async () => {
+      usersRepository.getUserByEmail.mockResolvedValue(
+        await makeUser('active'),
+      );
+      const failure = new Error('mail failed');
+      loginChallengesService.sendEmail.mockRejectedValue(failure);
+
+      await expect(service.login(dto)).rejects.toBe(failure);
+    });
+
+    it.each([
+      ['invalid_password', () => makeUser('active', 'other-password')],
+      ['not_active', () => makeUser('pending')],
+    ] as [string, () => Promise<User>][])(
+      'does not start a challenge for %s',
+      async (_reason, arrange) => {
+        usersRepository.getUserByEmail.mockResolvedValue(await arrange());
+
+        await expect(service.login(dto)).rejects.toBeInstanceOf(
+          InvalidCredentialsException,
+        );
+        expect(loginChallengesService.start).not.toHaveBeenCalled();
+      },
+    );
   });
 });

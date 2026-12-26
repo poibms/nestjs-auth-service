@@ -1,17 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { INestApplication, ServiceUnavailableException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import bcrypt from 'bcrypt';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
+import { MockInstance } from 'vitest';
 import { AppModule } from '../src/app.module.js';
+import { LOGIN_HMAC } from '../src/auth/confirmation/confirmation-secret.providers.js';
+import { ConfirmationSecretService } from '../src/auth/confirmation/confirmation-secret.service.js';
 import {
   ACCESS_TOKEN_COOKIE,
   REFRESH_TOKEN_COOKIE,
 } from '../src/auth/tokens/auth-cookies.js';
 import { TokenService } from '../src/auth/tokens/token.service.js';
-import { UserStatus } from '../src/generated/prisma/enums.js';
+import {
+  ConfirmationMethod,
+  UserStatus,
+} from '../src/generated/prisma/enums.js';
+import { MailerService } from '../src/mailer/mailer.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { resetDatabase } from './utils/reset-database.js';
 
@@ -239,5 +247,135 @@ describe('POST /auth/login (e2e)', () => {
       expect(res.status).toBe(503);
       expect(setCookies(res)).toEqual([]);
     });
+  });
+
+  describe('confirmation enabled', () => {
+    let sendSpy: MockInstance<MailerService['send']>;
+
+    beforeEach(() => {
+      sendSpy = vi.spyOn(app.get(MailerService), 'send').mockResolvedValue();
+    });
+
+    const enableConfirmation = (method: ConfirmationMethod) => {
+      const overrides: Record<string, unknown> = {
+        LOGIN_EMAIL_CONFIRMATION_ENABLED: true,
+        LOGIN_EMAIL_CONFIRMATION_METHOD: method,
+      };
+      const config = app.get(ConfigService);
+      const realGet = config.get.bind(config) as (
+        key: string,
+        options?: unknown,
+      ) => unknown;
+      vi.spyOn(config, 'get').mockImplementation(
+        (key: string, options?: unknown) =>
+          key in overrides ? overrides[key] : realGet(key, options),
+      );
+    };
+
+    const secretFromMail = (method: ConfirmationMethod): string => {
+      const text = sendSpy.mock.calls[0]?.[0].text ?? '';
+      const pattern = method === 'otp' ? /\b(\d{6})\b/ : /[?&]token=([\w-]+)/;
+      const secret = pattern.exec(text)?.[1];
+      if (!secret) throw new Error('no secret in the email');
+      return secret;
+    };
+
+    describe.each<ConfirmationMethod>(['otp', 'magic_link'])('%s', (method) => {
+      beforeEach(() => enableConfirmation(method));
+
+      it('responds 202 with the stored attempt and sets no cookies', async () => {
+        const user = await seedUser();
+
+        const res = await login({ email: user.email, password });
+
+        const attempts = await prisma.loginChallenge.findMany();
+        expect(attempts).toHaveLength(1);
+        expect(attempts[0]).toMatchObject({
+          userId: user.id,
+          method,
+          closedAt: null,
+        });
+        expect(res.status).toBe(202);
+        // exact match: neither the secret nor its hash may appear in the body
+        expect(res.body).toEqual({
+          confirmationRequired: true,
+          method,
+          attemptId: attempts[0].id,
+          expiresInSeconds: 600,
+          resendAfterSeconds: 60,
+        });
+        expect(setCookies(res)).toEqual([]);
+      });
+
+      it('emails the user the secret whose hash is stored', async () => {
+        const user = await seedUser();
+
+        await login({ email: user.email, password });
+
+        expect(sendSpy).toHaveBeenCalledTimes(1);
+        expect(sendSpy.mock.calls[0]?.[0].to).toBe(user.email);
+        const secret = secretFromMail(method);
+        const secrets = app.get<ConfirmationSecretService>(LOGIN_HMAC);
+        const attempt = await prisma.loginChallenge.findFirstOrThrow();
+        expect(attempt.secretHash).toBe(
+          method === 'otp'
+            ? secrets.hashOtp(attempt.id, secret)
+            : secrets.hashToken(secret),
+        );
+      });
+
+      it('SMTP failure → 503 with attemptId, the attempt stays open', async () => {
+        const user = await seedUser();
+        sendSpy.mockRejectedValue(new Error('smtp down'));
+
+        const res = await login({ email: user.email, password });
+
+        const attempts = await prisma.loginChallenge.findMany();
+        expect(attempts).toHaveLength(1);
+        expect(attempts[0].closedAt).toBeNull();
+        expect(res.status).toBe(503);
+        expect(res.body).toEqual({
+          statusCode: 503,
+          code: 'login_mail_failed',
+          confirmationRequired: true,
+          method,
+          attemptId: attempts[0].id,
+          retryAfterSeconds: 60,
+          message: 'Sign-in email could not be sent',
+        });
+        expect(setCookies(res)).toEqual([]);
+      });
+    });
+
+    it.each([
+      ['a sent email', false],
+      ['an SMTP failure', true],
+    ])(
+      'repeated login after %s → 429, no new attempt or email',
+      async (_case, smtpFails) => {
+        enableConfirmation('otp');
+        const user = await seedUser();
+        if (smtpFails) sendSpy.mockRejectedValueOnce(new Error('smtp down'));
+        const first = await login({ email: user.email, password });
+        expect(first.status).toBe(smtpFails ? 503 : 202);
+        const before = await prisma.loginChallenge.findMany();
+
+        const res = await login({ email: user.email, password });
+
+        expect(res.status).toBe(429);
+        const { retryAfterSeconds } = res.body as { retryAfterSeconds: number };
+        expect(retryAfterSeconds).toBeGreaterThan(0);
+        expect(retryAfterSeconds).toBeLessThanOrEqual(60);
+        expect(res.body).toEqual({
+          statusCode: 429,
+          code: 'login_cooldown',
+          retryAfterSeconds,
+          message: `Please wait ${retryAfterSeconds} seconds before trying again`,
+        });
+        expect(setCookies(res)).toEqual([]);
+        expect(await prisma.loginChallenge.findMany()).toEqual(before);
+        expect(sendSpy).toHaveBeenCalledTimes(1);
+      },
+    );
   });
 });
