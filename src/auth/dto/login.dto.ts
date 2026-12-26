@@ -2,7 +2,6 @@ import { createZodDto } from '#common/zod/create-zod-dto.js';
 import z from 'zod';
 import { registerSchema } from './register.dto.js';
 
-
 export const LOGIN_PASSWORD_MAX_LENGTH = 1024;
 
 export const loginSchema = z.strictObject({
