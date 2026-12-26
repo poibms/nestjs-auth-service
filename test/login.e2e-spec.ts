@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { INestApplication, ServiceUnavailableException } from '@nestjs/common';
+import { inspect } from 'node:util';
+import {
+  INestApplication,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { JwtService } from '@nestjs/jwt';
+import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import bcrypt from 'bcrypt';
 import request from 'supertest';
@@ -10,6 +15,7 @@ import { MockInstance } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { LOGIN_HMAC } from '../src/auth/confirmation/confirmation-secret.providers.js';
 import { ConfirmationSecretService } from '../src/auth/confirmation/confirmation-secret.service.js';
+import { LoginChallengesRepository } from '../src/auth/login/login-challenges.repository.js';
 import {
   ACCESS_TOKEN_COOKIE,
   REFRESH_TOKEN_COOKIE,
@@ -86,6 +92,19 @@ describe('POST /auth/login (e2e)', () => {
 
   const login = (body: object) =>
     request(app.getHttpServer()).post('/auth/login').send(body);
+
+  // inspect, not JSON.stringify: the latter turns an Error into {} and hides a leak
+  const captureLogs = () => {
+    const lines: string[] = [];
+    for (const level of ['log', 'warn', 'error'] as const) {
+      vi.spyOn(Logger.prototype, level).mockImplementation(
+        (...args: unknown[]) => {
+          lines.push(inspect(args, { depth: null }));
+        },
+      );
+    }
+    return () => lines.join('\n');
+  };
 
   describe('success', () => {
     it('responds 204 with an empty body', async () => {
@@ -214,6 +233,22 @@ describe('POST /auth/login (e2e)', () => {
       expectInvalidCredentials(res);
     });
 
+    it('a rejected login logs neither the email nor the password', async () => {
+      const user = await seedUser();
+      const wrongPassword = 'Wr0ng-secret!';
+      const logs = captureLogs();
+
+      await login({ email: user.email, password: wrongPassword });
+      await login({ email: 'nobody@login.test', password: wrongPassword });
+
+      expect(logs()).toContain('invalid_password');
+      expect(logs()).toContain('user_not_found');
+      expect(logs()).not.toContain(user.email);
+      expect(logs()).not.toContain('nobody@login.test');
+      expect(logs()).not.toContain(wrongPassword);
+      expect(logs()).not.toContain(user.passwordHash);
+    });
+
     it('invalid body → 400', async () => {
       const res = await login({ email: 'not-an-email', password });
 
@@ -237,15 +272,22 @@ describe('POST /auth/login (e2e)', () => {
       const user = await seedUser();
       const jwt = app.get(JwtService);
       const realSign = jwt.signAsync.bind(jwt);
-      vi.spyOn(jwt, 'signAsync').mockImplementation(((payload, options) =>
-        (payload as { typ?: string }).typ === 'refresh'
+      vi.spyOn(jwt, 'signAsync').mockImplementation(((
+        payload: { typ?: string },
+        options?: JwtSignOptions,
+      ) =>
+        payload.typ === 'refresh'
           ? Promise.reject(new Error('sign failed'))
-          : realSign(payload as object, options)) as JwtService['signAsync']);
+          : realSign(payload, options)) as JwtService['signAsync']);
+      const logs = captureLogs();
 
       const res = await login({ email: user.email, password });
 
       expect(res.status).toBe(503);
       expect(setCookies(res)).toEqual([]);
+      expect(logs()).toContain('token.sign_failed');
+      expect(logs()).not.toMatch(/eyJ[\w-]+\./); // JWT prefix
+      expect(logs()).not.toContain(user.email);
     });
   });
 
@@ -345,6 +387,55 @@ describe('POST /auth/login (e2e)', () => {
         });
         expect(setCookies(res)).toEqual([]);
       });
+
+      it.each([
+        ['a sent email', false, 'login.email_sent'],
+        ['an SMTP failure', true, 'login.email_failed'],
+      ])(
+        '%s leaks no email, password or secret to logs',
+        async (_case, smtpFails, event) => {
+          const user = await seedUser();
+          const logs = captureLogs();
+          if (smtpFails) {
+            // a real SMTP error may quote the address and the message
+            sendSpy.mockImplementation((mail) =>
+              Promise.reject(new Error(`rejected: ${mail.to} ${mail.text}`)),
+            );
+          }
+
+          await login({ email: user.email, password });
+
+          const attempt = await prisma.loginChallenge.findFirstOrThrow();
+          expect(logs()).toContain(event);
+          expect(logs()).not.toContain(user.email);
+          expect(logs()).not.toContain(password);
+          expect(logs()).not.toContain(user.passwordHash);
+          expect(logs()).not.toContain(attempt.secretHash);
+          expect(logs()).not.toContain(secretFromMail(method));
+        },
+      );
+    });
+
+    it('a rejected DB query → 503, its arguments do not reach the logs', async () => {
+      enableConfirmation('otp');
+      const user = await seedUser();
+      const repository = app.get(LoginChallengesRepository);
+      const realCreate = repository.create.bind(repository);
+      // Prisma prints all query arguments when one of them is invalid
+      const createSpy = vi
+        .spyOn(repository, 'create')
+        .mockImplementation((data) =>
+          realCreate({ ...data, method: 'invalid' as ConfirmationMethod }),
+        );
+      const logs = captureLogs();
+
+      const res = await login({ email: user.email, password });
+
+      expect(res.status).toBe(503);
+      expect(sendSpy).not.toHaveBeenCalled();
+      expect(logs()).toContain('login.challenge_failed');
+      expect(logs()).toContain('PrismaClientValidationError');
+      expect(logs()).not.toContain(createSpy.mock.calls[0][0].secretHash);
     });
 
     it.each([

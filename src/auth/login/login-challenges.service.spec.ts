@@ -146,6 +146,18 @@ describe('LoginChallengesService', () => {
       });
     });
 
+    it('challenge issued 5ms after now → retryAfter is still 60', async () => {
+      repo.findActiveByUserId.mockResolvedValue(
+        activeChallenge(new Date(now.getTime() + 5)),
+      );
+
+      const err = await catchError(service.start(userId, now));
+
+      expect((err as LoginCooldownException).getResponse()).toMatchObject({
+        retryAfterSeconds: 60,
+      });
+    });
+
     it('active challenge issued exactly 60s ago → passes, goes to tx', async () => {
       repo.findActiveByUserId.mockResolvedValue(
         activeChallenge(secondsAgo(60)),

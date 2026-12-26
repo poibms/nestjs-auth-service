@@ -8,6 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { TransactionHost } from '@nestjs-cls/transactional';
 import { randomUUID } from 'node:crypto';
+import { getSafeErrorDetails } from '#common/errors/safe-error-details.js';
 import { Env } from '../../config/env.schema.js';
 import { ConfirmationMethod } from '../../generated/prisma/enums.js';
 import { ConfirmationSecretService } from '../confirmation/confirmation-secret.service.js';
@@ -84,10 +85,11 @@ export class LoginChallengesService {
     } catch (err) {
       if (err instanceof HttpException) throw err;
 
-      this.logger.error(
-        { event: 'login.challenge_failed', userId },
-        err instanceof Error ? err.stack : undefined,
-      );
+      this.logger.error({
+        event: 'login.challenge_failed',
+        userId,
+        ...getSafeErrorDetails(err),
+      });
       throw new ServiceUnavailableException();
     }
   }
@@ -161,7 +163,7 @@ export class LoginChallengesService {
 
   private assertCooldownPassed(issuedAt: Date, now: Date): void {
     const cooldownMs = LOGIN_RESEND_COOLDOWN_SECONDS * 1000;
-    const elapsedMs = now.getTime() - issuedAt.getTime();
+    const elapsedMs = Math.max(now.getTime() - issuedAt.getTime(), 0);
     if (elapsedMs < cooldownMs) {
       throw new LoginCooldownException(
         Math.ceil((cooldownMs - elapsedMs) / 1000),
