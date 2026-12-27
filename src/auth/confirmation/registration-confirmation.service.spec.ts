@@ -18,6 +18,7 @@ import {
   EmailConfirmationAttempt,
   User,
 } from '../../generated/prisma/client.js';
+import { CONFIRMATION_HMAC } from './confirmation-secret.providers.js';
 
 describe('RegistrationConfirmationService', () => {
   let service: RegistrationConfirmationService;
@@ -95,7 +96,7 @@ describe('RegistrationConfirmationService', () => {
           provide: EmailConfirmationAttemptsRepository,
           useValue: attemptsRepository,
         },
-        { provide: ConfirmationSecretService, useValue: secretService },
+        { provide: CONFIRMATION_HMAC, useValue: secretService },
         { provide: MailerService, useValue: mailerService },
         { provide: UsersRepository, useValue: usersRepository },
         { provide: TransactionHost, useValue: transactionHost },
@@ -252,8 +253,11 @@ describe('RegistrationConfirmationService', () => {
       expect(errorSpy).not.toHaveBeenCalled();
     });
 
-    it('logs the failed event with stack when mailer fails', async () => {
-      const smtpError = new Error('connect ECONNREFUSED 127.0.0.1:1025');
+    it('logs the failed event with the error code when mailer fails', async () => {
+      const smtpError = Object.assign(
+        new Error('connect ECONNREFUSED 127.0.0.1:1025'),
+        { code: 'ECONNREFUSED' },
+      );
       mailerService.send.mockRejectedValue(smtpError);
 
       await service
@@ -265,14 +269,13 @@ describe('RegistrationConfirmationService', () => {
         })
         .catch(() => undefined);
 
-      expect(errorSpy).toHaveBeenCalledWith(
-        {
-          event: 'confirmation.email_failed',
-          attemptId: 'attempt-id',
-          method: 'otp',
-        },
-        smtpError.stack,
-      );
+      expect(errorSpy).toHaveBeenCalledWith({
+        event: 'confirmation.email_failed',
+        attemptId: 'attempt-id',
+        method: 'otp',
+        errorName: 'Error',
+        errorCode: 'ECONNREFUSED',
+      });
       expect(logSpy).not.toHaveBeenCalled();
     });
 
@@ -285,7 +288,9 @@ describe('RegistrationConfirmationService', () => {
       };
 
       await service.sendEmail(params);
-      mailerService.send.mockRejectedValue(new Error('smtp down'));
+      mailerService.send.mockRejectedValue(
+        new Error(`550 <${email}>: Recipient address rejected`),
+      );
       await service.sendEmail(params).catch(() => undefined);
 
       const logged = JSON.stringify([

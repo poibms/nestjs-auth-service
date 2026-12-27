@@ -1,4 +1,3 @@
-import { MailMessage } from '../../mailer/mail-message.js';
 import { ConfirmationMethod } from '../../generated/prisma/enums.js';
 import z from 'zod';
 import { userSchema } from '#users/dto/user.types.js';
@@ -14,8 +13,6 @@ export const confirmationRequiredSchema = z.object({
 export type ConfirmationRequiredResponse = z.infer<
   typeof confirmationRequiredSchema
 >;
-
-export type MailContent = Omit<MailMessage, 'to'>;
 
 export const registeredUserSchema = userSchema;
 

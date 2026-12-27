@@ -1,6 +1,3 @@
-import { Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { Env } from '../../config/env.schema.js';
 import {
   createHmac,
   randomBytes,
@@ -8,22 +5,15 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 
-@Injectable()
 export class ConfirmationSecretService {
-  constructor(private readonly configService: ConfigService<Env, true>) {}
-
-  private get secret(): string {
-    return this.configService.get('CONFIRMATION_HMAC_SECRET', {
-      infer: true,
-    });
-  }
+  constructor(private readonly hmacSecret: string) {}
 
   generateOtp(): string {
     return randomInt(0, 1_000_000).toString().padStart(6, '0');
   }
 
   hashOtp(attemptId: string, code: string): string {
-    const hmacSecret = this.secret;
+    const hmacSecret = this.hmacSecret;
     const hmac = createHmac('sha256', hmacSecret);
     hmac.update(`${attemptId}:${code}`);
     return hmac.digest('hex');
@@ -42,7 +32,7 @@ export class ConfirmationSecretService {
   }
 
   hashToken(token: string): string {
-    const hmacSecret = this.secret;
+    const hmacSecret = this.hmacSecret;
     const hmac = createHmac('sha256', hmacSecret);
     hmac.update(token);
     return hmac.digest('hex');

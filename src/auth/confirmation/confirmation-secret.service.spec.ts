@@ -1,5 +1,3 @@
-import { ConfigService } from '@nestjs/config';
-import { Test } from '@nestjs/testing';
 import { ConfirmationSecretService } from './confirmation-secret.service.js';
 import { randomInt } from 'node:crypto';
 
@@ -10,28 +8,13 @@ vi.mock('node:crypto', async (importOriginal) => {
 
 describe('ConfirmationSecretService', () => {
   let service: ConfirmationSecretService;
-  let config: Record<string, unknown>;
 
   const attemptId = '019a0000-0000-7000-8000-0000000000a1';
   const code = '123456';
 
-  const createService = async () => {
-    const moduleRef = await Test.createTestingModule({
-      providers: [
-        ConfirmationSecretService,
-        {
-          provide: ConfigService,
-          useValue: { get: (key: string) => config[key] },
-        },
-      ],
-    }).compile();
-
-    return moduleRef.get(ConfirmationSecretService);
-  };
-
-  beforeEach(async () => {
-    config = { CONFIRMATION_HMAC_SECRET: 'x'.repeat(32) };
-    service = await createService();
+  beforeEach(() => {
+    const secret = 'x'.repeat(32);
+    service = new ConfirmationSecretService(secret);
   });
 
   describe('generateOtp', () => {
@@ -78,8 +61,10 @@ describe('ConfirmationSecretService', () => {
     });
 
     it('differs for another secret', () => {
-      const hash = service.hashOtp(attemptId, code);
-      config.CONFIRMATION_HMAC_SECRET = 'y'.repeat(32);
+      const serviceWithAnotherSecret = new ConfirmationSecretService(
+        'y'.repeat(32),
+      );
+      const hash = serviceWithAnotherSecret.hashOtp(attemptId, code);
 
       expect(service.hashOtp(attemptId, code)).not.toBe(hash);
     });
@@ -116,8 +101,11 @@ describe('ConfirmationSecretService', () => {
     });
 
     it('differs for another secret', () => {
-      const hash = service.hashToken(token);
-      config.CONFIRMATION_HMAC_SECRET = 'y'.repeat(32);
+      const serviceWithAnotherSecret = new ConfirmationSecretService(
+        'y'.repeat(32),
+      );
+
+      const hash = serviceWithAnotherSecret.hashToken(token);
 
       expect(service.hashToken(token)).not.toBe(hash);
     });

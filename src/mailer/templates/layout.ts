@@ -50,3 +50,33 @@ export function renderLayout({
   </body>
 </html>`;
 }
+
+export function paragraph(text: string, color = '#374151'): string {
+  return `<p style="margin:0 0 16px;color:${color};">${escapeHtml(text)}</p>`;
+}
+
+export function confirmButton(url: string, text: string): string {
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 24px;">
+      <tr>
+        <td style="border-radius:6px;background-color:#2563eb;">
+          <a href="${escapeHtml(url)}" target="_blank" style="display:inline-block;padding:12px 24px;font-size:16px;font-weight:bold;color:#ffffff;text-decoration:none;border-radius:6px;">${escapeHtml(text)}</a>
+        </td>
+      </tr>
+    </table>`;
+}
+
+export function otpCode(code: string): string {
+  return `<p style="margin:0 0 16px;padding:16px;background-color:#f3f4f6;border-radius:8px;text-align:center;font-family:'Courier New',Courier,monospace;font-size:32px;line-height:40px;font-weight:bold;letter-spacing:8px;color:#111827;">${escapeHtml(code)}</p>`;
+}
+
+export function fallbackLink(url: string): string {
+  const href = escapeHtml(url);
+
+  return [
+    paragraph(
+      "If the button doesn't work, copy this link into your browser:",
+      '#6b7280',
+    ),
+    `<p style="margin:0 0 16px;font-size:13px;line-height:20px;word-break:break-all;"><a href="${href}" target="_blank" style="color:#2563eb;">${href}</a></p>`,
+  ].join('\n');
+}
