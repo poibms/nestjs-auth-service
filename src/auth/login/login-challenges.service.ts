@@ -31,7 +31,8 @@ import { MailerService } from '../../mailer/mailer.service.js';
 interface LoginSecretStrategy {
   generate(): string;
   hash(attemptId: string, secret: string): string;
-  buildMail(secret: string): MailContent;
+  verify(attemptId: string, secret: string, storedHash: string): boolean;
+  buildMail(secret: string, attemptId: string): MailContent;
 }
 
 export interface StartedLoginChallenge {
@@ -101,7 +102,7 @@ export class LoginChallengesService {
     secret,
   }: SendLoginEmailParams): Promise<void> {
     try {
-      const mail = this.strategies[method].buildMail(secret);
+      const mail = this.strategies[method].buildMail(secret, attemptId);
       await this.mailerService.send({ to: email, ...mail });
     } catch (err) {
       this.logger.error({
@@ -122,15 +123,20 @@ export class LoginChallengesService {
         generate: () => this.confirmationSecretService.generateOtp(),
         hash: (attemptId, code) =>
           this.confirmationSecretService.hashOtp(attemptId, code),
+        verify: (attemptId, code, storedHash) =>
+          this.confirmationSecretService.verifyOtp(attemptId, code, storedHash),
         buildMail: (code) => generateLoginOtpMail(code),
       },
       magic_link: {
         generate: () => this.confirmationSecretService.generateToken(),
-        hash: (_attemptId, token) =>
-          this.confirmationSecretService.hashToken(token),
-        buildMail: (token) =>
+        hash: (_attemptId, secret) =>
+          this.confirmationSecretService.hashToken(secret),
+        verify: (_attemptId, secret, storedHash) =>
+          this.confirmationSecretService.verifyToken(secret, storedHash),
+        buildMail: (secret, attemptId) =>
           generateLoginMagicLinkMail(
-            token,
+            secret,
+            attemptId,
             this.configService.get('LOGIN_CONFIRM_URL', { infer: true }),
           ),
       },

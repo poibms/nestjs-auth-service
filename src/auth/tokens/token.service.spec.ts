@@ -50,13 +50,13 @@ describe('TokenService', () => {
       ['refresh', 'refreshToken', 2_592_000],
     ] as const)(
       '%s token: %s has only the expected claims and lives %i seconds',
-      async (typ, key, ttl) => {
+      async (token_use, key, ttl) => {
         const pair = await service.signPair(userId);
         const payload = jwtService.decode<TokenPayload>(pair[key]);
 
         expect(payload).toEqual({
           sub: userId,
-          typ,
+          token_use,
           iss: env.JWT_ISSUER,
           aud: env.JWT_AUDIENCE,
           iat: expect.any(Number),
@@ -83,8 +83,8 @@ describe('TokenService', () => {
   describe.each([
     {
       method: 'verifyAccessToken',
-      typ: 'access',
-      otherTyp: 'refresh',
+      token_use: 'access',
+      otherTokenUse: 'refresh',
       key: 'accessToken',
       otherKey: 'refreshToken',
       secret: env.JWT_ACCESS_SECRET,
@@ -93,8 +93,8 @@ describe('TokenService', () => {
     },
     {
       method: 'verifyRefreshToken',
-      typ: 'refresh',
-      otherTyp: 'access',
+      token_use: 'refresh',
+      otherTokenUse: 'access',
       key: 'refreshToken',
       otherKey: 'accessToken',
       secret: env.JWT_REFRESH_SECRET,
@@ -105,8 +105,8 @@ describe('TokenService', () => {
     '$method',
     ({
       method,
-      typ,
-      otherTyp,
+      token_use,
+      otherTokenUse,
       key,
       otherKey,
       secret,
@@ -115,7 +115,7 @@ describe('TokenService', () => {
     }) => {
       const forge = (
         options: JwtSignOptions = {},
-        claims: { typ?: string } = { typ },
+        claims: { token_use?: string } = { token_use },
       ) =>
         jwtService.signAsync(
           { sub: userId, ...claims },
@@ -135,7 +135,7 @@ describe('TokenService', () => {
         );
         expect(warnSpy).toHaveBeenCalledExactlyOnceWith({
           event: 'token.verify_failed',
-          type: typ,
+          type: token_use,
           err: expect.any(Error),
         });
       };
@@ -145,7 +145,7 @@ describe('TokenService', () => {
 
         await expect(service[method](pair[key])).resolves.toMatchObject({
           sub: userId,
-          typ,
+          token_use,
         });
         expect(warnSpy).not.toHaveBeenCalled();
       });
@@ -153,7 +153,7 @@ describe('TokenService', () => {
       it('accepts an untouched forged token (baseline for the cases below)', async () => {
         await expect(service[method](await forge())).resolves.toMatchObject({
           sub: userId,
-          typ,
+          token_use,
         });
       });
 
@@ -166,11 +166,11 @@ describe('TokenService', () => {
         await expectRejected(await forge({ secret: otherSecret }));
       });
 
-      it('rejects a wrong typ despite a valid signature', async () => {
-        await expectRejected(await forge({}, { typ: otherTyp }));
+      it('rejects a wrong token_use despite a valid signature', async () => {
+        await expectRejected(await forge({}, { token_use: otherTokenUse }));
       });
 
-      it('rejects a missing typ', async () => {
+      it('rejects a missing token_use', async () => {
         await expectRejected(await forge({}, {}));
       });
 
@@ -193,7 +193,9 @@ describe('TokenService', () => {
         const token = (await service.signPair(userId))[key];
 
         vi.setSystemTime(start + (ttlSeconds - 1) * 1000);
-        await expect(service[method](token)).resolves.toMatchObject({ typ });
+        await expect(service[method](token)).resolves.toMatchObject({
+          token_use,
+        });
 
         vi.setSystemTime(start + ttlSeconds * 1000);
         await expectRejected(token);

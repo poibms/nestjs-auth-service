@@ -20,11 +20,7 @@ export class ConfirmationSecretService {
   }
 
   verifyOtp(attemptId: string, code: string, storedHash: string): boolean {
-    const hashedCode = this.hashOtp(attemptId, code);
-    const a = Buffer.from(hashedCode, 'hex');
-    const b = Buffer.from(storedHash, 'hex');
-    if (a.length !== b.length) return false;
-    return timingSafeEqual(a, b);
+    return this.hashesEqual(this.hashOtp(attemptId, code), storedHash);
   }
 
   generateToken(): string {
@@ -36,5 +32,16 @@ export class ConfirmationSecretService {
     const hmac = createHmac('sha256', hmacSecret);
     hmac.update(token);
     return hmac.digest('hex');
+  }
+
+  verifyToken(token: string, storedHash: string): boolean {
+    return this.hashesEqual(this.hashToken(token), storedHash);
+  }
+
+  private hashesEqual(actualHash: string, storedHash: string): boolean {
+    const a = Buffer.from(actualHash, 'hex');
+    const b = Buffer.from(storedHash, 'hex');
+    if (a.length !== b.length) return false;
+    return timingSafeEqual(a, b);
   }
 }

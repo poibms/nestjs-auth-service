@@ -4,8 +4,8 @@ import {
   REFRESH_TOKEN_TTL_SECONDS,
 } from './token.constants.js';
 
-export const ACCESS_TOKEN_COOKIE = '__Host-access_token';
-export const REFRESH_TOKEN_COOKIE = '__Host-refresh_token';
+export const ACCESS_TOKEN_COOKIE = 'access_token';
+export const REFRESH_TOKEN_COOKIE = 'refresh_token';
 
 const BASE_COOKIE_OPTIONS = {
   httpOnly: true,
@@ -22,4 +22,5 @@ export const ACCESS_TOKEN_COOKIE_OPTIONS: CookieSerializeOptions = {
 export const REFRESH_TOKEN_COOKIE_OPTIONS: CookieSerializeOptions = {
   ...BASE_COOKIE_OPTIONS,
   maxAge: REFRESH_TOKEN_TTL_SECONDS,
+  path: '/auth/refresh',
 };

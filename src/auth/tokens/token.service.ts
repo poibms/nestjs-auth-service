@@ -15,7 +15,7 @@ import {
 type TokenType = 'access' | 'refresh';
 export interface TokenPayload {
   sub: string;
-  typ: TokenType;
+  token_use: TokenType;
   iat: number;
   exp: number;
   iss: string;
@@ -48,7 +48,7 @@ export class TokenService {
   }
 
   private async sign(userId: string, type: TokenType): Promise<string> {
-    const payload = { sub: userId, typ: type };
+    const payload = { sub: userId, token_use: type };
 
     const secretKey = this.configService.get(
       type === 'access' ? 'JWT_ACCESS_SECRET' : 'JWT_REFRESH_SECRET',
@@ -88,7 +88,7 @@ export class TokenService {
         audience: this.configService.get('JWT_AUDIENCE', { infer: true }),
       });
 
-      if (payload.typ !== type) {
+      if (payload.token_use !== type) {
         throw new Error('unexpected token type');
       }
 

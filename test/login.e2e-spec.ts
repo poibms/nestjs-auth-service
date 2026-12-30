@@ -20,7 +20,11 @@ import {
   ACCESS_TOKEN_COOKIE,
   REFRESH_TOKEN_COOKIE,
 } from '../src/auth/tokens/auth-cookies.js';
-import { TokenService } from '../src/auth/tokens/token.service.js';
+import { confirmLoginSchema } from '../src/auth/dto/confirm-login.dto.js';
+import {
+  type TokenPayload,
+  TokenService,
+} from '../src/auth/tokens/token.service.js';
 import {
   ConfirmationMethod,
   UserStatus,
@@ -128,11 +132,11 @@ describe('POST /auth/login (e2e)', () => {
     });
 
     it.each([
-      ['access', ACCESS_TOKEN_COOKIE, '900'],
-      ['refresh', REFRESH_TOKEN_COOKIE, '2592000'],
+      ['access', '/', '900', ACCESS_TOKEN_COOKIE],
+      ['refresh', '/auth/refresh', '2592000', REFRESH_TOKEN_COOKIE],
     ])(
-      '%s cookie has HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=%s, no Domain/Expires',
-      async (_kind, name, maxAge) => {
+      '%s cookie has HttpOnly; Secure; SameSite=Strict; Path=%s; Max-Age=%s, no Domain/Expires',
+      async (_kind, path, maxAge, name) => {
         const user = await seedUser();
 
         const res = await login({ email: user.email, password });
@@ -144,7 +148,7 @@ describe('POST /auth/login (e2e)', () => {
           httponly: true,
           secure: true,
           samesite: 'Strict',
-          path: '/',
+          path,
           'max-age': maxAge,
         });
       },
@@ -183,13 +187,9 @@ describe('POST /auth/login (e2e)', () => {
     });
   });
 
-  describe('cookie names', () => {
-    it.each([ACCESS_TOKEN_COOKIE, REFRESH_TOKEN_COOKIE])(
-      '%s uses the __Host- prefix',
-      (name) => {
-        expect(name).toMatch(/^__Host-/);
-      },
-    );
+  it('cookie names match the spec', () => {
+    expect(ACCESS_TOKEN_COOKIE).toBe('access_token');
+    expect(REFRESH_TOKEN_COOKIE).toBe('refresh_token');
   });
 
   describe('failures set no cookies', () => {
@@ -273,10 +273,10 @@ describe('POST /auth/login (e2e)', () => {
       const jwt = app.get(JwtService);
       const realSign = jwt.signAsync.bind(jwt);
       vi.spyOn(jwt, 'signAsync').mockImplementation(((
-        payload: { typ?: string },
+        payload: Pick<TokenPayload, 'token_use'>,
         options?: JwtSignOptions,
       ) =>
-        payload.typ === 'refresh'
+        payload.token_use === 'refresh'
           ? Promise.reject(new Error('sign failed'))
           : realSign(payload, options)) as JwtService['signAsync']);
       const logs = captureLogs();
@@ -316,11 +316,29 @@ describe('POST /auth/login (e2e)', () => {
 
     const secretFromMail = (method: ConfirmationMethod): string => {
       const text = sendSpy.mock.calls[0]?.[0].text ?? '';
-      const pattern = method === 'otp' ? /\b(\d{6})\b/ : /[?&]token=([\w-]+)/;
+      const pattern =
+        method === 'otp' ? /\b(\d{6})\b/ : /#token=[\w-]+\.([\w-]+)/;
       const secret = pattern.exec(text)?.[1];
       if (!secret) throw new Error('no secret in the email');
       return secret;
     };
+
+    it('the emailed link carries a token the confirm schema accepts', async () => {
+      enableConfirmation('magic_link');
+      const user = await seedUser();
+
+      await login({ email: user.email, password });
+
+      const text = sendSpy.mock.calls[0]?.[0].text ?? '';
+      const link = new URL(/http\S+/.exec(text)?.[0] ?? '');
+      const token = new URLSearchParams(link.hash.slice(1)).get('token');
+      const attempt = await prisma.loginChallenge.findFirstOrThrow();
+      expect(confirmLoginSchema.parse({ token })).toEqual({
+        method: 'magic_link',
+        attemptId: attempt.id,
+        secret: secretFromMail('magic_link'),
+      });
+    });
 
     describe.each<ConfirmationMethod>(['otp', 'magic_link'])('%s', (method) => {
       beforeEach(() => enableConfirmation(method));

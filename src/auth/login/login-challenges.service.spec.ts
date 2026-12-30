@@ -381,7 +381,9 @@ describe('LoginChallengesService', () => {
       expect(mailer.send).toHaveBeenCalledTimes(1);
       const message = mailer.send.mock.calls[0][0];
       expect(message.to).toBe(email);
-      expect(message.text).toContain(`${confirmUrl}?token=magic-link-token`);
+      expect(message.text).toContain(
+        `${confirmUrl}#token=${attemptId}.magic-link-token`,
+      );
     });
 
     it.each(cases)(

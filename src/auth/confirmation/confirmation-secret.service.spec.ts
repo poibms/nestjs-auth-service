@@ -146,4 +146,29 @@ describe('ConfirmationSecretService', () => {
       expect(service.verifyOtp(attemptId, code, 'é'.repeat(64))).toBe(false);
     });
   });
+
+  describe('verifyToken', () => {
+    const token = 'magic-link-token';
+
+    it('returns true for the correct token', () => {
+      expect(service.verifyToken(token, service.hashToken(token))).toBe(true);
+    });
+
+    it('returns false for another token', () => {
+      expect(
+        service.verifyToken('another-token', service.hashToken(token)),
+      ).toBe(false);
+    });
+
+    it('returns false for a hash made with another key', () => {
+      const other = new ConfirmationSecretService('y'.repeat(32));
+
+      expect(service.verifyToken(token, other.hashToken(token))).toBe(false);
+    });
+
+    it('returns false for a malformed storedHash', () => {
+      expect(service.verifyToken(token, '')).toBe(false);
+      expect(service.verifyToken(token, 'é'.repeat(64))).toBe(false);
+    });
+  });
 });

@@ -9,7 +9,10 @@ const confirmUrl = 'http://localhost:5173/confirm-login';
 describe('login mail builder', () => {
   describe.each<[string, () => MailContent]>([
     ['otp', () => generateLoginOtpMail('123456')],
-    ['magic link', () => generateLoginMagicLinkMail('token', confirmUrl)],
+    [
+      'magic link',
+      () => generateLoginMagicLinkMail('secret', 'id', confirmUrl),
+    ],
   ])('%s mail', (_method, build) => {
     it('states the lifetime in text and html', () => {
       const { text, html } = build();
@@ -48,8 +51,12 @@ describe('login mail builder', () => {
 
   describe('magic link url', () => {
     it('is in the text, the button and the fallback link', () => {
-      const { text, html } = generateLoginMagicLinkMail('token', confirmUrl);
-      const link = `${confirmUrl}?token=token`;
+      const { text, html } = generateLoginMagicLinkMail(
+        'secret',
+        'id',
+        confirmUrl,
+      );
+      const link = `${confirmUrl}#token=id.secret`;
 
       expect(text).toContain(link);
       expect(html.split(`href="${link}"`)).toHaveLength(3);
@@ -58,19 +65,32 @@ describe('login mail builder', () => {
 
     it('keeps existing query params and is escaped once in html', () => {
       const { text, html } = generateLoginMagicLinkMail(
-        'token',
-        `${confirmUrl}?lang=ru`,
+        'secret',
+        'id',
+        `${confirmUrl}?lang=ru&theme=dark`,
       );
 
-      expect(text).toContain(`${confirmUrl}?lang=ru&token=token`);
-      expect(html).toContain(`href="${confirmUrl}?lang=ru&amp;token=token"`);
+      expect(text).toContain(
+        `${confirmUrl}?lang=ru&theme=dark#token=id.secret`,
+      );
+      expect(html).toContain(
+        `href="${confirmUrl}?lang=ru&amp;theme=dark#token=id.secret"`,
+      );
       expect(html).not.toContain('&amp;amp;');
     });
 
-    it('url-encodes the token', () => {
-      const { text } = generateLoginMagicLinkMail('a+b/c=', confirmUrl);
+    it('keeps the token out of the part sent to the server', () => {
+      const { text } = generateLoginMagicLinkMail('secret', 'id', confirmUrl);
+      const url = new URL(/http\S+/.exec(text)?.[0] ?? '');
 
-      expect(text).toContain(`${confirmUrl}?token=a%2Bb%2Fc%3D`);
+      expect(url.search).toBe('');
+      expect(url.hash).toBe('#token=id.secret');
+    });
+
+    it('url-encodes the token', () => {
+      const { text } = generateLoginMagicLinkMail('a+b/c=', 'id', confirmUrl);
+
+      expect(text).toContain(`${confirmUrl}#token=id.a%2Bb%2Fc%3D`);
     });
   });
 });

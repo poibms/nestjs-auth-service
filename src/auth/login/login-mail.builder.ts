@@ -37,11 +37,14 @@ export function generateLoginOtpMail(code: string): MailContent {
 }
 
 export function generateLoginMagicLinkMail(
-  token: string,
+  secret: string,
+  attemptId: string,
   confirmUrl: string,
 ): MailContent {
   const url = new URL(confirmUrl);
-  url.searchParams.set('token', token);
+  url.hash = new URLSearchParams({
+    token: `${attemptId}.${secret}`,
+  }).toString();
   const link = url.toString();
 
   const subject = 'Confirm your sign-in';
